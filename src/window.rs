@@ -1830,6 +1830,8 @@ impl Window {
                                     // Bypass cached view reuse so we don't replay stale
                                     // atlas tile references after a GPU device recovery.
                                     window.refresh();
+                                    // The offscreen textures of the lost device are gone too.
+                                    window.cached_offscreens.clear();
                                 }
                                 let arena_clear_needed = window.draw(cx);
                                 window.present();
@@ -5398,7 +5400,11 @@ impl Window {
     }
 
     pub(crate) fn can_reuse_offscreen(&self, id: crate::OffscreenId, key: u64) -> bool {
-        !self.paint_record_only
+        // The renderer holds the textures of the frames it was given: a frame drawn and not presented (a harness that only reads back some frames, a frame drawn
+        // twice before the display took one) leaves it without the texture a retained one names. So a texture is reused only when the frame before was presented.
+        // Modified by ibis inc. for ibisOffice (2026-11-29, GitHub issue #324).
+        !self.needs_present.get()
+            && !self.paint_record_only
             && !self.next_frame.scene.in_offscreen()
             && self.cached_offscreens.get(&id).is_some_and(|&(k, scale)| k == key && scale == self.scale_factor)
     }
