@@ -3152,6 +3152,56 @@ fn write_reduced_row(out: &mut [u8], acc: &[[u64; 4]], cnt: &[u64]) {
     }
 }
 
+/// A JPEG made smaller by `reduction` (a power of two) **in the decoder**: the inverse DCT is done at 1/2, 1/4 or 1/8 of the size, so the picture is never in
+/// memory at its full size (a JPEG of 100 megapixels comes out at 1/8 as a few megapixels). A reduction over 8 finishes with a box average of the rest. `None` for a
+/// JPEG that is not 8-bit grey or RGB (CMYK, 12-bit): the caller decodes it whole.
+fn decode_jpeg_reduced(bytes: &[u8], reduction: u32) -> Result<Option<SmallVec<[Frame; 1]>>> {
+    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+    decoder.read_info().context("reading the JPEG header")?;
+    let info = decoder.info().context("the JPEG's header")?;
+    if !matches!(info.pixel_format, jpeg_decoder::PixelFormat::L8 | jpeg_decoder::PixelFormat::RGB24) {
+        return Ok(None);
+    }
+    let (w, h) = (info.width as u32, info.height as u32);
+    let r = reduction.max(1);
+    // `scale` takes the biggest reduction (1, 2, 4 or 8) that still gives at least the size asked for.
+    let (tw, th) = (w.div_ceil(r).max(1), h.div_ceil(r).max(1));
+    let (sw, sh) = decoder.scale(tw.min(u16::MAX as u32) as u16, th.min(u16::MAX as u32) as u16).context("scaling the JPEG in the decoder")?;
+    let format = decoder.info().context("the JPEG's header")?.pixel_format;
+    let pixels = decoder.decode().context("decoding the JPEG")?;
+    let (sw, sh) = (sw as usize, sh as usize);
+    let channels = if format == jpeg_decoder::PixelFormat::RGB24 { 3 } else { 1 };
+    if pixels.len() < sw * sh * channels {
+        anyhow::bail!("the decoded JPEG is shorter than its size");
+    }
+    let mut bgra = Vec::with_capacity(sw * sh * 4);
+    for p in pixels.chunks_exact(channels).take(sw * sh) {
+        if channels == 3 {
+            bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
+        } else {
+            bgra.extend_from_slice(&[p[0], p[0], p[0], 255]);
+        }
+    }
+    let mut image = image::RgbaImage::from_raw(sw as u32, sh as u32, bgra).context("sizing the reduced JPEG")?;
+    // What the decoder's reduction (at most 1/8) did not do, and the orientation the file carries (the decoder gives the pixels as stored).
+    let done = ((w as f32 / sw.max(1) as f32).round() as u32).max(1);
+    let rest = (r / done).max(1);
+    if rest > 1 {
+        image = box_reduce(&image, rest);
+    }
+    if let Ok(reader) = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg).into_decoder().map(|mut d| image::ImageDecoder::orientation(&mut d)) {
+        if let Ok(orientation) = reader {
+            if orientation != image::metadata::Orientation::NoTransforms {
+                // Orientation works on any channel order: the pixels are only moved.
+                let mut dynamic = DynamicImage::ImageRgba8(image);
+                dynamic.apply_orientation(orientation);
+                image = dynamic.into_rgba8();
+            }
+        }
+    }
+    Ok(Some(SmallVec::from_elem(Frame::new(image), 1)))
+}
+
 /// A PNG made smaller by `reduction` while it is read **one row at a time**: only a few rows (the `reduction` of the block being averaged) are in memory, never the
 /// whole picture. `None` for a PNG that is interlaced (Adam7 gives its pixels in passes, not in rows: the caller decodes it whole and reduces it).
 fn decode_png_reduced(bytes: &[u8], reduction: u32) -> Result<Option<SmallVec<[Frame; 1]>>> {
@@ -3354,8 +3404,9 @@ impl Image {
     }
 
     /// `to_image_data` for an image that may be bigger than the graphics device takes: one whose longest side is over `max_side` pixels (0: no limit) is made
-    /// smaller by a power of two (see [`reduction_for`]) so it fits. A PNG (not interlaced) is **read one row at a time and averaged as it is read**, so the
-    /// whole picture is never in memory; any other format, and an interlaced PNG, is decoded whole and then reduced (`box_reduce`).
+    /// smaller by a power of two (see [`reduction_for`]) so it fits. A PNG (not interlaced) is **read one row at a time and averaged as it is read**, and a JPEG
+    /// (8-bit grey or RGB) is **reduced in the decoder** (the inverse DCT at 1/2, 1/4, 1/8), so the whole picture is never in memory; any other format, an interlaced
+    /// PNG and a CMYK JPEG is decoded whole and then reduced (`box_reduce`).
     pub fn to_image_data_within(&self, svg_renderer: SvgRenderer, max_side: u32) -> Result<Arc<RenderImage>> {
         if max_side == 0 || matches!(self.format, ImageFormat::Svg | ImageFormat::Gif) {
             return self.to_image_data(svg_renderer);
@@ -3377,6 +3428,11 @@ impl Image {
         }
         if self.format == ImageFormat::Png {
             if let Some(frames) = decode_png_reduced(&self.bytes, reduction)? {
+                return Ok(Arc::new(RenderImage::new(frames)));
+            }
+        }
+        if self.format == ImageFormat::Jpeg {
+            if let Some(frames) = decode_jpeg_reduced(&self.bytes, reduction)? {
                 return Ok(Arc::new(RenderImage::new(frames)));
             }
         }
