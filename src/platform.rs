@@ -3094,6 +3094,113 @@ pub(crate) fn decode_static_image_from_decoder(
     Ok(SmallVec::from_elem(Frame::new(data), 1))
 }
 
+
+/// The power of two (1, 2, 4, ...) by which an image of `width` x `height` pixels is made smaller in each direction so that its longest side is at most
+/// `max_side` (1 when it already is, or when `max_side` is 0: no limit).
+pub fn reduction_for(width: u32, height: u32, max_side: u32) -> u32 {
+    let longest = width.max(height).max(1);
+    let mut reduction = 1u32;
+    while max_side > 0 && longest / reduction > max_side && reduction < (1 << 16) {
+        reduction *= 2;
+    }
+    reduction
+}
+
+/// A picture `reduction` times smaller in each direction, each pixel the average of the `reduction` x `reduction` pixels it covers (premultiplied by alpha, so
+/// a clear edge does not bleed its colour). `data` is BGRA as `to_image_data` makes it; so is the result.
+pub fn box_reduce(data: &image::RgbaImage, reduction: u32) -> image::RgbaImage {
+    let r = reduction.max(1) as usize;
+    let (w, h) = (data.width() as usize, data.height() as usize);
+    let (ow, oh) = (w.div_ceil(r).max(1), h.div_ceil(r).max(1));
+    let mut out = vec![0u8; ow * oh * 4];
+    let raw = data.as_raw();
+    for oy in 0..oh {
+        let mut acc = vec![[0u64; 4]; ow];
+        let mut cnt = vec![0u64; ow];
+        for y in oy * r..((oy + 1) * r).min(h) {
+            for x in 0..w {
+                let p = &raw[(y * w + x) * 4..][..4];
+                let a = p[3] as u64;
+                let slot = &mut acc[x / r];
+                slot[0] += p[0] as u64 * a;
+                slot[1] += p[1] as u64 * a;
+                slot[2] += p[2] as u64 * a;
+                slot[3] += a;
+                cnt[x / r] += 1;
+            }
+        }
+        write_reduced_row(&mut out[oy * ow * 4..][..ow * 4], &acc, &cnt);
+    }
+    let mut image = image::RgbaImage::from_raw(ow as u32, oh as u32, out).expect("sized for the pixels");
+    let (width, height) = (ow, oh);
+    bleed_into_transparent(&mut image, width, height);
+    image
+}
+
+fn write_reduced_row(out: &mut [u8], acc: &[[u64; 4]], cnt: &[u64]) {
+    for (i, (slot, n)) in acc.iter().zip(cnt).enumerate() {
+        let a = slot[3];
+        let px = &mut out[i * 4..][..4];
+        if a == 0 || *n == 0 {
+            px.copy_from_slice(&[0, 0, 0, 0]);
+        } else {
+            px[0] = ((slot[0] + a / 2) / a) as u8;
+            px[1] = ((slot[1] + a / 2) / a) as u8;
+            px[2] = ((slot[2] + a / 2) / a) as u8;
+            px[3] = ((a + n / 2) / n) as u8;
+        }
+    }
+}
+
+/// A PNG made smaller by `reduction` while it is read **one row at a time**: only a few rows (the `reduction` of the block being averaged) are in memory, never the
+/// whole picture. `None` for a PNG that is interlaced (Adam7 gives its pixels in passes, not in rows: the caller decodes it whole and reduces it).
+fn decode_png_reduced(bytes: &[u8], reduction: u32) -> Result<Option<SmallVec<[Frame; 1]>>> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().context("reading the PNG header")?;
+    let info = reader.info();
+    if info.interlaced {
+        return Ok(None);
+    }
+    let (w, h) = (info.width as usize, info.height as usize);
+    let (color, _) = reader.output_color_type();
+    let r = reduction.max(1) as usize;
+    let (ow, oh) = (w.div_ceil(r).max(1), h.div_ceil(r).max(1));
+    let mut out = vec![0u8; ow * oh * 4];
+    let mut acc = vec![[0u64; 4]; ow];
+    let mut cnt = vec![0u64; ow];
+    let mut y = 0usize;
+    while let Some(row) = reader.next_row().context("reading a row of the PNG")? {
+        let data = row.data();
+        for x in 0..w {
+            // BGRA, as `to_image_data` makes it.
+            let (b, g, rr, a) = match color {
+                png::ColorType::Grayscale => (data[x] as u64, data[x] as u64, data[x] as u64, 255),
+                png::ColorType::GrayscaleAlpha => (data[x * 2] as u64, data[x * 2] as u64, data[x * 2] as u64, data[x * 2 + 1] as u64),
+                png::ColorType::Rgb => (data[x * 3 + 2] as u64, data[x * 3 + 1] as u64, data[x * 3] as u64, 255),
+                png::ColorType::Rgba => (data[x * 4 + 2] as u64, data[x * 4 + 1] as u64, data[x * 4] as u64, data[x * 4 + 3] as u64),
+                png::ColorType::Indexed => anyhow::bail!("a palette PNG was not expanded"),
+            };
+            let slot = &mut acc[x / r];
+            slot[0] += b * a;
+            slot[1] += g * a;
+            slot[2] += rr * a;
+            slot[3] += a;
+            cnt[x / r] += 1;
+        }
+        y += 1;
+        if y % r == 0 || y == h {
+            let oy = (y - 1) / r;
+            write_reduced_row(&mut out[oy * ow * 4..][..ow * 4], &acc, &cnt);
+            acc.iter_mut().for_each(|s| *s = [0; 4]);
+            cnt.iter_mut().for_each(|c| *c = 0);
+        }
+    }
+    let mut image = image::RgbaImage::from_raw(ow as u32, oh as u32, out).context("sizing the reduced PNG")?;
+    bleed_into_transparent(&mut image, ow, oh);
+    Ok(Some(SmallVec::from_elem(Frame::new(image), 1)))
+}
+
 /// Give each fully transparent pixel next to a visible one the average
 /// colour of its visible neighbours (keeping it transparent). Images are
 /// sampled with linear filtering in straight alpha, so a transparent pixel's
@@ -3246,6 +3353,41 @@ impl Image {
         Ok(Arc::new(RenderImage::new(frames)))
     }
 
+    /// `to_image_data` for an image that may be bigger than the graphics device takes: one whose longest side is over `max_side` pixels (0: no limit) is made
+    /// smaller by a power of two (see [`reduction_for`]) so it fits. A PNG (not interlaced) is **read one row at a time and averaged as it is read**, so the
+    /// whole picture is never in memory; any other format, and an interlaced PNG, is decoded whole and then reduced (`box_reduce`).
+    pub fn to_image_data_within(&self, svg_renderer: SvgRenderer, max_side: u32) -> Result<Arc<RenderImage>> {
+        if max_side == 0 || matches!(self.format, ImageFormat::Svg | ImageFormat::Gif) {
+            return self.to_image_data(svg_renderer);
+        }
+        let format = match self.format {
+            ImageFormat::Png => image::ImageFormat::Png,
+            ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+            ImageFormat::Webp => image::ImageFormat::WebP,
+            ImageFormat::Bmp => image::ImageFormat::Bmp,
+            ImageFormat::Tiff => image::ImageFormat::Tiff,
+            _ => return self.to_image_data(svg_renderer),
+        };
+        let (w, h) = image::ImageReader::with_format(Cursor::new(&self.bytes), format)
+            .into_dimensions()
+            .context("reading the size of the image")?;
+        let reduction = reduction_for(w, h, max_side);
+        if reduction == 1 {
+            return self.to_image_data(svg_renderer);
+        }
+        if self.format == ImageFormat::Png {
+            if let Some(frames) = decode_png_reduced(&self.bytes, reduction)? {
+                return Ok(Arc::new(RenderImage::new(frames)));
+            }
+        }
+        let whole = self.to_image_data(svg_renderer)?;
+        let size = whole.size(0);
+        let buffer = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, whole.as_bytes(0).context("the decoded pixels")?.to_vec())
+            .context("sizing the decoded picture")?;
+        drop(whole);
+        Ok(Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(box_reduce(&buffer, reduction)), 1))))
+    }
+
     /// `to_image_data` for an image that lets its decoded pixels go once they are in the sprite atlas (see `RenderImage::new_releasable`) and reads them again from
     /// these compressed bytes when they are asked for.
     pub fn to_releasable_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
@@ -3259,7 +3401,8 @@ impl Image {
                 .collect();
             (frames.len() == image.frame_count()).then_some(frames)
         }
-        let decoded = self.to_image_data(svg_renderer.clone())?;
+        let max_side = crate::gpu_memory::max_texture_size().unwrap_or(0);
+        let decoded = self.to_image_data_within(svg_renderer.clone(), max_side)?;
         // An animation keeps its pixels: decoding every frame again each time the next is drawn would make it slow.
         if decoded.frame_count() > 1 {
             return Ok(decoded);
@@ -3267,7 +3410,7 @@ impl Image {
         let Some(frames) = frames_of(&decoded) else { return Ok(decoded) };
         drop(decoded);
         let source = self.clone();
-        let reload = Arc::new(move || frames_of(&*source.to_image_data(svg_renderer.clone()).ok()?));
+        let reload = Arc::new(move || frames_of(&*source.to_image_data_within(svg_renderer.clone(), max_side).ok()?));
         Ok(Arc::new(RenderImage::new_releasable(frames, reload)))
     }
 

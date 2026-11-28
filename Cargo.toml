@@ -343,6 +343,9 @@ version = "0.9.2"
 version = "=0.3.6"
 package = "gpui-pre-http-client"
 
+[dependencies.png]
+version = "0.18"
+
 [dependencies.image]
 version = "0.25.1"
 features = [
