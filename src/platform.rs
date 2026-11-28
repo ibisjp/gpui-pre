@@ -1222,6 +1222,14 @@ pub trait PlatformTextSystem: Send + Sync {
     fn font_tables(&self, font_id: FontId, _tags: &[[u8; 4]]) -> Option<(Arc<Vec<u8>>, u32)> {
         self.font_data(font_id)
     }
+    /// The file an installed font comes from and the font's index in it (a collection holds several), so that the caller can map the file itself instead of
+    /// taking a copy of it from [`Self::font_data`] (a font is 25 MB and more). `None` for a font that is not from a file (one added from memory) or on a platform that
+    /// cannot say (the default).
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (modified by ibis inc.).
+    fn font_file(&self, _font_id: FontId) -> Option<(std::path::PathBuf, u32)> {
+        None
+    }
     /// Whether the platform draws a font emboldened and slanted (bold or italic asked of a family without that face),
     /// for writing it as it is drawn (into a PDF). `(false, false)` when it draws the font as it is.
     ///

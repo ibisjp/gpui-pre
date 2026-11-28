@@ -473,6 +473,13 @@ impl TextSystem {
         self.platform_text_system.font_tables(font_id, tags)
     }
 
+    /// The file an installed font comes from and its index in it (see [`PlatformTextSystem::font_file`]).
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (modified by ibis inc.).
+    pub fn font_file(&self, font_id: FontId) -> Option<(std::path::PathBuf, u32)> {
+        self.platform_text_system.font_file(font_id)
+    }
+
     /// The horizontal extent of the ink of a glyph, as its distance from the glyph's origin to the left and to the right edge of what
     /// is drawn (pixels at `font_size`; the left is negative when the ink starts before the origin). It comes from the raster bounds
     /// the platform reports for the glyph (a font file's outline, or what a browser's Canvas measures for a glyph drawn by the
