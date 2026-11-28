@@ -2725,8 +2725,14 @@ impl Window {
     /// the platform window, then notifies observers. Normally called automatically
     /// by the platform's resize callback, but exposed publicly for test infrastructure.
     pub fn bounds_changed(&mut self, cx: &mut App) {
+        let previous_size = self.viewport_size;
         self.scale_factor = self.platform_window.scale_factor();
         self.viewport_size = self.platform_window.content_size();
+        // The renderers make the offscreen textures again for a window of another size (they are window-sized), so a retained one is gone: paint them all again.
+        // Modified by ibis inc. for ibisOffice (2026-11-29, GitHub issue #324).
+        if previous_size != self.viewport_size {
+            self.cached_offscreens.clear();
+        }
         self.display_id = self.platform_window.display().map(|display| display.id());
         self.mouse_position = self.platform_window.mouse_position();
 
