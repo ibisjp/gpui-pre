@@ -16,10 +16,12 @@ pub enum Kind {
     Mesh,
     /// The swap chain's back buffer and its depth buffers.
     BackBuffer,
+    /// The pictures an application keeps made (the Office document pictures of `ibis-office-render`), counted by it with [`adjust`].
+    Picture,
 }
 
-const KINDS: usize = 4;
-static BYTES: [AtomicUsize; KINDS] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+const KINDS: usize = 5;
+static BYTES: [AtomicUsize; KINDS] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
 
 static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
 
@@ -42,6 +44,15 @@ pub fn bytes_of(kind: Kind) -> usize {
 /// The bytes held for all kinds now.
 pub fn total() -> usize {
     BYTES.iter().map(|b| b.load(Ordering::Relaxed)).sum()
+}
+
+/// Adds `delta` (negative to give back) to what is held for `kind`, for an owner that counts for itself instead of holding a [`Lease`].
+pub fn adjust(kind: Kind, delta: isize) {
+    if delta >= 0 {
+        BYTES[kind as usize].fetch_add(delta as usize, Ordering::Relaxed);
+    } else {
+        let _ = BYTES[kind as usize].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |t| Some(t.saturating_sub(delta.unsigned_abs())));
+    }
 }
 
 /// Records `bytes` of `kind` as held, until the returned lease is dropped.
