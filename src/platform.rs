@@ -3,6 +3,7 @@
 // Modified by ibis inc. for ibisOffice (2026-10-20): added `PlatformTextSystem::synthetic_style`.
 // Modified by ibis inc. for ibisOffice (2026-10-28): added `PlatformTextSystem::font_variations`.
 // Modified by ibis inc. for ibisOffice (2026-11-14): added `PlatformWindow::discard_marked_text`.
+// Modified by ibis inc. for ibisOffice (2026-11-29): `Image::bytes` is shared (`Arc<[u8]>`) and `Image::from_shared` takes bytes without copying (issue #323).
 mod app_menu;
 mod keyboard;
 mod keystroke;
@@ -3059,7 +3060,7 @@ pub struct Image {
     /// The image format the bytes represent (e.g. PNG)
     pub format: ImageFormat,
     /// The raw image bytes
-    pub bytes: Vec<u8>,
+    pub bytes: Arc<[u8]>,
     /// The unique ID for the image
     pub id: u64,
 }
@@ -3149,6 +3150,11 @@ impl Image {
 
     /// Create an image from a format and bytes
     pub fn from_bytes(format: ImageFormat, bytes: Vec<u8>) -> Self {
+        Self::from_shared(format, Arc::from(bytes))
+    }
+
+    /// Create an image from bytes that are shared with their owner (the compressed bytes are not copied).
+    pub fn from_shared(format: ImageFormat, bytes: Arc<[u8]>) -> Self {
         Self {
             id: hash(&bytes),
             format,
@@ -3247,7 +3253,7 @@ impl Image {
 
     /// Get the raw bytes of the clipboard image
     pub fn bytes(&self) -> &[u8] {
-        self.bytes.as_slice()
+        &self.bytes[..]
     }
 }
 
