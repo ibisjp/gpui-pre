@@ -465,6 +465,14 @@ impl TextSystem {
         self.platform_text_system.font_data(font_id)
     }
 
+    /// The font file reduced to the tables with the given tags, for reading metrics without holding the whole file (see
+    /// [`PlatformTextSystem::font_tables`]).
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (modified by ibis inc.).
+    pub fn font_tables(&self, font_id: FontId, tags: &[[u8; 4]]) -> Option<(Arc<Vec<u8>>, u32)> {
+        self.platform_text_system.font_tables(font_id, tags)
+    }
+
     /// The horizontal extent of the ink of a glyph, as its distance from the glyph's origin to the left and to the right edge of what
     /// is drawn (pixels at `font_size`; the left is negative when the ink starts before the origin). It comes from the raster bounds
     /// the platform reports for the glyph (a font file's outline, or what a browser's Canvas measures for a glyph drawn by the

@@ -1214,6 +1214,14 @@ pub trait PlatformTextSystem: Send + Sync {
     fn font_data(&self, _font_id: FontId) -> Option<(Arc<Vec<u8>>, u32)> {
         None
     }
+    /// A font file reduced to the tables with the given tags (`head`, `OS/2`, ...) and the font's index in what is returned, for reading a font's
+    /// metrics without holding the whole file (a font is 25 MB and more). The data is an sfnt (a font file) that has those of the tables the font
+    /// has, and nothing else; a platform that has no cheaper way gives the whole file, as [`Self::font_data`] does (the default).
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (modified by ibis inc.).
+    fn font_tables(&self, font_id: FontId, _tags: &[[u8; 4]]) -> Option<(Arc<Vec<u8>>, u32)> {
+        self.font_data(font_id)
+    }
     /// Whether the platform draws a font emboldened and slanted (bold or italic asked of a family without that face),
     /// for writing it as it is drawn (into a PDF). `(false, false)` when it draws the font as it is.
     ///
