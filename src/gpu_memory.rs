@@ -3,7 +3,7 @@
 //! back buffer) say what they take with [`lease`] and give it back by dropping the [`Lease`]. This module only counts; the policy (the limit, what to drop
 //! first, the grey box) is the application's: it reads [`total`] and [`bytes_of`] and frees what it holds when the total is over its limit.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 /// What a block of graphics memory is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +22,21 @@ pub enum Kind {
 
 const KINDS: usize = 5;
 static BYTES: [AtomicUsize; KINDS] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+
+static MAX_TEXTURE: AtomicU32 = AtomicU32::new(0);
+
+/// The biggest texture the graphics device takes, in pixels along a side: the platform layer says it when it has made its device (0 until then).
+pub fn set_max_texture_size(side: u32) {
+    let _ = MAX_TEXTURE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| Some(if old == 0 { side } else { old.min(side) }));
+}
+
+/// The biggest texture the device takes, if a platform layer has said (the smallest it said, when there are several windows or devices).
+pub fn max_texture_size() -> Option<u32> {
+    match MAX_TEXTURE.load(Ordering::Relaxed) {
+        0 => None,
+        side => Some(side),
+    }
+}
 
 static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
 

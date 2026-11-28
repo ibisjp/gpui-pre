@@ -5217,6 +5217,13 @@ impl Window {
         let tile = self
             .sprite_atlas
             .get_or_insert_with(params.into(), &mut || {
+                if data.is_releasable() {
+                    // The pixels are copied into the atlas once and let go after (below); read again if they were let go before.
+                    let pixels = data
+                        .pixels(frame_index)
+                        .ok_or_else(|| anyhow::anyhow!("the pixels of the image could not be read again"))?;
+                    return Ok(Some((data.size(frame_index), Cow::Owned(pixels.to_vec()))));
+                }
                 Ok(Some((
                     data.size(frame_index),
                     Cow::Borrowed(
@@ -5226,6 +5233,8 @@ impl Window {
                 )))
             })?
             .expect("Callback above only returns Some");
+        // The atlas has the pixels: a releasable image lets its own copy go (an animation's other frames are read again when they are drawn).
+        data.release_pixels();
 
         let visible_bounds_snapped = self.snap_bounds(visible_bounds);
 

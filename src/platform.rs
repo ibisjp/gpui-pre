@@ -3246,6 +3246,27 @@ impl Image {
         Ok(Arc::new(RenderImage::new(frames)))
     }
 
+    /// `to_image_data` for an image that lets its decoded pixels go once they are in the sprite atlas (see `RenderImage::new_releasable`) and reads them again from
+    /// these compressed bytes when they are asked for.
+    pub fn to_releasable_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
+        fn frames_of(image: &RenderImage) -> Option<SmallVec<[image::Frame; 1]>> {
+            let frames: SmallVec<[image::Frame; 1]> = (0..image.frame_count())
+                .filter_map(|i| {
+                    let (w, h) = (image.size(i).width.0 as u32, image.size(i).height.0 as u32);
+                    let buffer = image::RgbaImage::from_raw(w, h, image.as_bytes(i)?.to_vec())?;
+                    Some(image::Frame::from_parts(buffer, 0, 0, image.delay(i)))
+                })
+                .collect();
+            (frames.len() == image.frame_count()).then_some(frames)
+        }
+        let decoded = self.to_image_data(svg_renderer.clone())?;
+        let Some(frames) = frames_of(&decoded) else { return Ok(decoded) };
+        drop(decoded);
+        let source = self.clone();
+        let reload = Arc::new(move || frames_of(&*source.to_image_data(svg_renderer.clone()).ok()?));
+        Ok(Arc::new(RenderImage::new_releasable(frames, reload)))
+    }
+
     /// Get the format of the clipboard image
     pub fn format(&self) -> ImageFormat {
         self.format

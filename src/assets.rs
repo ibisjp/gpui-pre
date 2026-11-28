@@ -1,12 +1,17 @@
 use crate::{DevicePixels, Pixels, Result, SharedString, Size, size};
 use smallvec::SmallVec;
 
+// Modified by ibis inc. for ibisOffice (2026-11-29): `RenderImage::new_releasable` / `pixels` / `release_pixels`: the decoded pixels can be let go once they are in
+// the sprite atlas and read again from the compressed bytes when the atlas needs them (issue #323).
 use image::{Delay, Frame};
 use std::{
     borrow::Cow,
     fmt,
     hash::Hash,
-    sync::atomic::{AtomicUsize, Ordering::SeqCst},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
 };
 
 /// A source of assets for this app to use.
@@ -46,6 +51,33 @@ pub struct RenderImage {
     /// The scale factor of this image on render.
     pub(crate) scale_factor: f32,
     data: SmallVec<[Frame; 1]>,
+    releasable: Option<Releasable>,
+}
+
+/// The pixels of an image that can be let go and read again (see [`RenderImage::new_releasable`]).
+struct Releasable {
+    sizes: SmallVec<[(u32, u32); 1]>,
+    delays: SmallVec<[Delay; 1]>,
+    frames: Mutex<Option<Arc<SmallVec<[Frame; 1]>>>>,
+    reload: Arc<dyn Fn() -> Option<SmallVec<[Frame; 1]>> + Send + Sync>,
+}
+
+/// The bytes of one frame of a [`RenderImage`], as it is now in memory or read again (dereferences to the bytes).
+pub enum PixelBytes<'a> {
+    /// The image keeps its pixels.
+    Borrowed(&'a [u8]),
+    /// The pixels of a releasable image: the ones it still holds, or read again.
+    Shared(Arc<SmallVec<[Frame; 1]>>, usize),
+}
+
+impl std::ops::Deref for PixelBytes<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            PixelBytes::Borrowed(bytes) => bytes,
+            PixelBytes::Shared(frames, index) => frames[*index].buffer().as_raw().as_slice(),
+        }
+    }
 }
 
 impl PartialEq for RenderImage {
@@ -65,10 +97,64 @@ impl RenderImage {
             id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
             scale_factor: 1.0,
             data: data.into(),
+            releasable: None,
         }
     }
 
+    /// An image whose decoded pixels can be let go (`release_pixels`) once they are in the sprite atlas, to be read again by `reload` (from the compressed
+    /// bytes) when the atlas needs them again (it was dropped from it, or the device was lost). Until then it keeps them.
+    pub fn new_releasable(
+        data: impl Into<SmallVec<[Frame; 1]>>,
+        reload: Arc<dyn Fn() -> Option<SmallVec<[Frame; 1]>> + Send + Sync>,
+    ) -> Self {
+        let frames: SmallVec<[Frame; 1]> = data.into();
+        let mut image = Self::new(SmallVec::new());
+        image.releasable = Some(Releasable {
+            sizes: frames.iter().map(|f| f.buffer().dimensions()).collect(),
+            delays: frames.iter().map(|f| f.delay()).collect(),
+            frames: Mutex::new(Some(Arc::new(frames))),
+            reload,
+        });
+        image
+    }
+
+    /// Whether this image lets its pixels go (see `new_releasable`).
+    pub fn is_releasable(&self) -> bool {
+        self.releasable.is_some()
+    }
+
+    /// Lets the decoded pixels go (a releasable image only): the sprite atlas has them. `pixels` reads them again when they are asked for.
+    pub fn release_pixels(&self) {
+        if let Some(r) = &self.releasable {
+            *r.frames.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// Whether the decoded pixels are in memory now (always, for an image that is not releasable).
+    pub fn holds_pixels(&self) -> bool {
+        self.releasable.as_ref().is_none_or(|r| r.frames.lock().unwrap_or_else(|e| e.into_inner()).is_some())
+    }
+
+    /// The bytes of a frame, from memory or (a releasable image whose pixels were let go) read again. Prefer this to `as_bytes`, which has nothing for a releasable
+    /// image.
+    pub fn pixels(&self, frame_index: usize) -> Option<PixelBytes<'_>> {
+        let Some(r) = &self.releasable else {
+            return self.as_bytes(frame_index).map(PixelBytes::Borrowed);
+        };
+        if frame_index >= r.sizes.len() {
+            return None;
+        }
+        let held = r.frames.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let frames = match held {
+            Some(frames) => frames,
+            None => Arc::new((r.reload)().filter(|f| f.len() == r.sizes.len())?),
+        };
+        Some(PixelBytes::Shared(frames, frame_index))
+    }
+
     /// Convert this image into a byte slice.
+    ///
+    /// A releasable image keeps none here (its pixels may have been let go): use [`RenderImage::pixels`].
     pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
         self.data
             .get(frame_index)
@@ -77,6 +163,9 @@ impl RenderImage {
 
     /// Get the size of this image, in pixels.
     pub fn size(&self, frame_index: usize) -> Size<DevicePixels> {
+        if let Some(r) = &self.releasable {
+            return r.sizes.get(frame_index).map(|&(w, h)| size(w.into(), h.into())).unwrap_or_default();
+        }
         self.data
             .get(frame_index)
             .map(|frame| {
@@ -94,6 +183,9 @@ impl RenderImage {
 
     /// Get the delay of this frame from the previous
     pub fn delay(&self, frame_index: usize) -> Delay {
+        if let Some(r) = &self.releasable {
+            return r.delays.get(frame_index).copied().unwrap_or(Delay::from_numer_denom_ms(100, 1));
+        }
         self.data
             .get(frame_index)
             .map(|frame| frame.delay())
@@ -102,6 +194,9 @@ impl RenderImage {
 
     /// Get the number of frames for this image.
     pub fn frame_count(&self) -> usize {
+        if let Some(r) = &self.releasable {
+            return r.sizes.len();
+        }
         self.data.len()
     }
 }
@@ -110,7 +205,7 @@ impl fmt::Debug for RenderImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ImageData")
             .field("id", &self.id)
-            .field("size", &self.data.first().map(|f| f.buffer().dimensions()))
+            .field("size", &self.releasable.as_ref().and_then(|r| r.sizes.first().copied()).or_else(|| self.data.first().map(|f| f.buffer().dimensions())))
             .finish()
     }
 }
