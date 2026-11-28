@@ -3260,6 +3260,10 @@ impl Image {
             (frames.len() == image.frame_count()).then_some(frames)
         }
         let decoded = self.to_image_data(svg_renderer.clone())?;
+        // An animation keeps its pixels: decoding every frame again each time the next is drawn would make it slow.
+        if decoded.frame_count() > 1 {
+            return Ok(decoded);
+        }
         let Some(frames) = frames_of(&decoded) else { return Ok(decoded) };
         drop(decoded);
         let source = self.clone();
