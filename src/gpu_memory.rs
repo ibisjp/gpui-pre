@@ -1,0 +1,88 @@
+// Added by ibis inc. for ibisOffice (2026-11-29, issue #323): the one record of the graphics memory the platform layers take and give back.
+//! A record of the graphics memory the application holds, by kind: the platform layers (the sprite atlases, the offscreen passes, the vertex buffers, the
+//! back buffer) say what they take with [`lease`] and give it back by dropping the [`Lease`]. This module only counts; the policy (the limit, what to drop
+//! first, the grey box) is the application's: it reads [`total`] and [`bytes_of`] and frees what it holds when the total is over its limit.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// What a block of graphics memory is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A texture of a sprite atlas (glyphs, images, paths).
+    Atlas,
+    /// An offscreen pass (the slide show's retained pictures, effects).
+    Offscreen,
+    /// A vertex or index buffer.
+    Mesh,
+    /// The swap chain's back buffer and its depth buffers.
+    BackBuffer,
+}
+
+const KINDS: usize = 4;
+static BYTES: [AtomicUsize; KINDS] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+
+static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
+
+/// The system warns that the memory is low (iOS `didReceiveMemoryWarning`, Android `onLowMemory` / `onTrimMemory`): the application drops what it can at its
+/// next frame (it asks with [`take_low_memory_warning`]).
+pub fn warn_low_memory() {
+    LOW_MEMORY.store(true, Ordering::Relaxed);
+}
+
+/// Whether a warning was given since the last call (and forgets it).
+pub fn take_low_memory_warning() -> bool {
+    LOW_MEMORY.swap(false, Ordering::Relaxed)
+}
+
+/// The bytes held for `kind` now.
+pub fn bytes_of(kind: Kind) -> usize {
+    BYTES[kind as usize].load(Ordering::Relaxed)
+}
+
+/// The bytes held for all kinds now.
+pub fn total() -> usize {
+    BYTES.iter().map(|b| b.load(Ordering::Relaxed)).sum()
+}
+
+/// Records `bytes` of `kind` as held, until the returned lease is dropped.
+pub fn lease(kind: Kind, bytes: usize) -> Lease {
+    BYTES[kind as usize].fetch_add(bytes, Ordering::Relaxed);
+    Lease { kind, bytes }
+}
+
+/// A block of graphics memory recorded as held; dropping it records it as given back.
+#[derive(Debug)]
+pub struct Lease {
+    kind: Kind,
+    bytes: usize,
+}
+
+impl Lease {
+    /// The bytes this lease records.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        BYTES[self.kind as usize].fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lease_counts_until_it_is_dropped() {
+        let before = bytes_of(Kind::Mesh);
+        let a = lease(Kind::Mesh, 100);
+        let b = lease(Kind::Mesh, 50);
+        assert_eq!(bytes_of(Kind::Mesh), before + 150);
+        drop(a);
+        assert_eq!(bytes_of(Kind::Mesh), before + 50);
+        drop(b);
+        assert_eq!(bytes_of(Kind::Mesh), before);
+    }
+}

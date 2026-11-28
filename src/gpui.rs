@@ -14,6 +14,8 @@ mod arena;
 mod asset_cache;
 mod assets;
 mod bounds_tree;
+/// The record of the graphics memory the platform layers hold (issue #323).
+pub mod gpu_memory;
 mod color;
 /// The default colors used by GPUI.
 pub mod colors;
