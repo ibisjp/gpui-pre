@@ -2755,8 +2755,11 @@ impl Window {
     /// to capture what would be rendered without displaying it or requiring the window to be visible.
     #[cfg(any(test, feature = "headless-app"))]
     pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
-        self.platform_window
-            .render_to_image(&self.rendered_frame.scene)
+        let image = self.platform_window.render_to_image(&self.rendered_frame.scene)?;
+        // The renderer drew this frame, so it holds the textures of its offscreen passes (see `can_reuse_offscreen`): the frame counts as presented.
+        // Modified by ibis inc. for ibisOffice (2026-11-29, GitHub issue #324).
+        self.needs_present.set(false);
+        Ok(image)
     }
 
     /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
