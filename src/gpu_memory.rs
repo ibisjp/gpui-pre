@@ -3,7 +3,7 @@
 //! back buffer) say what they take with [`lease`] and give it back by dropping the [`Lease`]. This module only counts; the policy (the limit, what to drop
 //! first, the grey box) is the application's: it reads [`total`] and [`bytes_of`] and frees what it holds when the total is over its limit.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// What a block of graphics memory is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,11 +39,19 @@ pub fn max_texture_size() -> Option<u32> {
 }
 
 static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
+static WARNINGS: AtomicU64 = AtomicU64::new(0);
 
 /// The system warns that the memory is low (iOS `didReceiveMemoryWarning`, Android `onLowMemory` / `onTrimMemory`): the application drops what it can at its
 /// next frame (it asks with [`take_low_memory_warning`]).
 pub fn warn_low_memory() {
     LOW_MEMORY.store(true, Ordering::Relaxed);
+    WARNINGS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many warnings were given in all (modified by ibis inc., ibisOffice #323: `take_low_memory_warning` hands a warning to one asker only; a part that cannot take
+/// it there, because another does, remembers the number it has heeded and asks whether it has grown).
+pub fn low_memory_warnings() -> u64 {
+    WARNINGS.load(Ordering::Relaxed)
 }
 
 /// Whether a warning was given since the last call (and forgets it).

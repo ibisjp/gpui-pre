@@ -9901,6 +9901,38 @@ mod tests {
             assert_eq!(alive(cx, &image), vec![0]);
         }
     }
+
+    /// #323 C05 (ibisOffice): a picture of one frame that lets its pixels go has none in memory once it is painted (they are in the atlas), and `cpu_pixel_bytes` takes them off.
+    #[gpui::test]
+    fn a_releasable_picture_holds_no_pixels_once_it_is_painted(cx: &mut TestAppContext) {
+        use crate::{Corners, RenderImage};
+        use std::sync::Arc;
+
+        struct Still(Arc<RenderImage>);
+        impl Render for Still {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let image = self.0.clone();
+                canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                    window.paint_image(bounds, bounds, Corners::default(), image.clone(), 0, false).unwrap();
+                })
+                .size_full()
+            }
+        }
+        let side = 300u32;
+        let frame = move || image::Frame::new(image::RgbaImage::from_pixel(side, side, image::Rgba([1, 2, 3, 255])));
+        let before = crate::cpu_pixel_bytes();
+        let image = Arc::new(RenderImage::new_releasable([frame()], Arc::new(move || Some([frame()].into_iter().collect()))));
+        assert_eq!(crate::cpu_pixel_bytes() - before, (side * side * 4) as usize, "made: the pixels are held");
+        let window = cx.add_window({
+            let image = image.clone();
+            move |_, _| Still(image)
+        });
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        assert!(!image.holds_pixels(), "painted: the pixels are in the atlas and let go");
+        assert_eq!(crate::cpu_pixel_bytes(), before, "and not counted");
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (300, 300), "the size is kept");
+        drop(window);
+    }
 }
 
 #[cfg(all(test, any(feature = "inspector", debug_assertions)))]

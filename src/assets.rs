@@ -44,6 +44,19 @@ pub struct RenderImageParams {
     pub frame_index: usize,
 }
 
+/// The bytes of decoded pixels that the images hold in memory now (modified by ibis inc., ibisOffice #323 C05): a picture's decoded frames count from when it is made and
+/// stop counting when they are let go (`release_pixels`) or the image is dropped. What an application should keep low: the compressed bytes are what a picture keeps.
+static CPU_PIXEL_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// How many bytes of decoded pixels the images hold in memory now (see `CPU_PIXEL_BYTES`).
+pub fn cpu_pixel_bytes() -> usize {
+    CPU_PIXEL_BYTES.load(SeqCst)
+}
+
+fn frames_bytes(frames: &[Frame]) -> usize {
+    frames.iter().map(|f| f.buffer().as_raw().len()).sum()
+}
+
 /// A cached and processed image, in BGRA format
 pub struct RenderImage {
     /// The ID associated with this image
@@ -90,6 +103,18 @@ impl PartialEq for RenderImage {
 
 impl Eq for RenderImage {}
 
+impl Drop for RenderImage {
+    fn drop(&mut self) {
+        let mut bytes = frames_bytes(&self.data);
+        if let Some(r) = &self.releasable {
+            if let Some(held) = r.frames.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                bytes += frames_bytes(held);
+            }
+        }
+        CPU_PIXEL_BYTES.fetch_sub(bytes, SeqCst);
+    }
+}
+
 impl RenderImage {
     /// Create a new image from the given data.
     pub fn new(data: impl Into<SmallVec<[Frame; 1]>>) -> Self {
@@ -98,7 +123,11 @@ impl RenderImage {
         Self {
             id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
             scale_factor: 1.0,
-            data: data.into(),
+            data: {
+                let data: SmallVec<[Frame; 1]> = data.into();
+                CPU_PIXEL_BYTES.fetch_add(frames_bytes(&data), SeqCst);
+                data
+            },
             releasable: None,
             shown_frame: AtomicUsize::new(usize::MAX),
         }
@@ -121,6 +150,7 @@ impl RenderImage {
     ) -> Self {
         let frames: SmallVec<[Frame; 1]> = data.into();
         let mut image = Self::new(SmallVec::new());
+        CPU_PIXEL_BYTES.fetch_add(frames_bytes(&frames), SeqCst);
         image.releasable = Some(Releasable {
             sizes: frames.iter().map(|f| f.buffer().dimensions()).collect(),
             delays: frames.iter().map(|f| f.delay()).collect(),
@@ -138,7 +168,9 @@ impl RenderImage {
     /// Lets the decoded pixels go (a releasable image only): the sprite atlas has them. `pixels` reads them again when they are asked for.
     pub fn release_pixels(&self) {
         if let Some(r) = &self.releasable {
-            *r.frames.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if let Some(held) = r.frames.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                CPU_PIXEL_BYTES.fetch_sub(frames_bytes(&held), SeqCst);
+            }
         }
     }
 
