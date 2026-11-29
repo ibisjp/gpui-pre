@@ -5140,6 +5140,8 @@ impl Window {
                 color_pad: 0,
                 shape_start: 0,
                 shape_count: 0,
+                soft_shift: 0.0,
+                soft_sigma: 0.0,
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
@@ -5312,6 +5314,28 @@ impl Window {
         flip_v: bool,
         color: ColorTransform,
     ) -> Result<()> {
+        self.paint_image_soft(bounds, image_bounds, corner_radii, elliptical, outline, None, data, frame_index, grayscale, rotation, flip_h, flip_v, color)
+    }
+
+    /// `paint_image_cut` with a soft edge: `soft_edge` is (where the opacity is half, the spread of its rise), both inside the edge, in pixels: opacity = Phi((depth - shift) / spread) with
+    /// the depth the distance from the edge inside (a rectangle: the product of the two sides' fades). Added in ibisOffice's fork (K0119).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_image_soft(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        elliptical: bool,
+        outline: Option<&ShapeOutline>,
+        soft_edge: Option<(Pixels, Pixels)>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        rotation: f32,
+        flip_h: bool,
+        flip_v: bool,
+        color: ColorTransform,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -5333,6 +5357,7 @@ impl Window {
             color,
             elliptical,
             outline: outline.cloned().map(Arc::new),
+            soft_edge: soft_edge.map(|s| (s.0.0, s.1.0)),
             corner_radii,
             image: data.clone(),
             frame_index,
@@ -5421,6 +5446,8 @@ impl Window {
             color_pad: 0,
             shape_start: shape.0,
             shape_count: shape.1,
+            soft_shift: soft_edge.map_or(0.0, |s| s.0.0 * self.scale_factor()),
+            soft_sigma: soft_edge.map_or(0.0, |s| s.1.0 * self.scale_factor()),
         });
         Ok(())
     }

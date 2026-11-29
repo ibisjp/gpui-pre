@@ -89,6 +89,8 @@ pub enum PaintRecord {
         elliptical: bool,
         /// Cut to this outline (in 0..1 of `crop`; K0119 B).
         outline: Option<Arc<ShapeOutline>>,
+        /// A soft edge: where the opacity is half and the spread of its rise, in pixels, inside the edge (K0119).
+        soft_edge: Option<(f32, f32)>,
         /// The corners' radii.
         corner_radii: Corners<Pixels>,
         /// The image (BGRA).
