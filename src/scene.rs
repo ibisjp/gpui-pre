@@ -55,6 +55,8 @@ pub struct Scene {
     pub monochrome_sprites: Vec<MonochromeSprite>,
     pub subpixel_sprites: Vec<SubpixelSprite>,
     pub polychrome_sprites: Vec<PolychromeSprite>,
+    /// The outlines pictures are cut to, shared with the window's other scenes (see [`ShapeTable`]).
+    pub shape_table: std::sync::Arc<ShapeTable>,
     pub surfaces: Vec<PaintSurface>,
     /// Textures drawn with a 3D transform (see [`TexturedQuad`]).
     pub textured_quads: Vec<TexturedQuad>,
@@ -144,7 +146,7 @@ impl Scene {
                 self.offscreens.push(OffscreenPass {
                     id,
                     size,
-                    scene: Scene::default(),
+                    scene: Scene { shape_table: self.shape_table.clone(), ..Scene::default() },
                     readback: None,
                 });
                 self.offscreens.len() - 1
@@ -727,6 +729,8 @@ impl Primitive {
                     color_kind: s.color_kind,
                     color_params: s.color_params,
                     color_pad: 0,
+                    shape_start: s.shape_start,
+                    shape_count: s.shape_count,
                     grayscale: s.grayscale,
                     opacity: s.opacity,
                     bounds: scale_bounds(s.bounds),
@@ -1393,6 +1397,85 @@ impl ColorTransform {
     }
 }
 
+/// A closed outline that a picture can be cut to: contours of points in 0..1 of the shape's frame, each closed by the last point being joined to the first (added in
+/// ibisOffice's fork, K0119 B). A contour inside another is a hole (the inside is by the even-odd rule).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShapeOutline {
+    /// The contours.
+    pub contours: Vec<Vec<[f32; 2]>>,
+}
+
+impl ShapeOutline {
+    /// How many points the table keeps for it (each contour's first point is repeated at its end).
+    pub fn point_count(&self) -> usize {
+        self.contours.iter().filter(|c| c.len() >= 3).map(|c| c.len() + 1).sum()
+    }
+
+    fn key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for contour in &self.contours {
+            contour.len().hash(&mut hasher);
+            for p in contour {
+                p[0].to_bits().hash(&mut hasher);
+                p[1].to_bits().hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+}
+
+/// The most points the table holds; more are not kept (the picture is then not cut: callers keep outlines small).
+pub const SHAPE_TABLE_MAX_POINTS: usize = 1 << 16;
+
+/// The outlines pictures are cut to, kept for the window (the sprites name a range of them), as the renderers read them: a point is (x, y, 1 on the first point of
+/// a contour else 0, 0). Shared by the scenes of a window and its offscreen passes, so a sprite replayed from an earlier frame still names its outline.
+#[derive(Default)]
+pub struct ShapeTable {
+    inner: std::sync::Mutex<ShapeTableInner>,
+}
+
+#[derive(Default)]
+struct ShapeTableInner {
+    points: std::sync::Arc<Vec<[f32; 4]>>,
+    ranges: std::collections::HashMap<u64, (u32, u32)>,
+    version: u64,
+}
+
+impl ShapeTable {
+    /// The range (start, count) of the points of `outline`, put in the table if it is not there; `None` when it has no contour of three points or the table is full.
+    pub fn insert(&self, outline: &ShapeOutline) -> Option<(u32, u32)> {
+        let count = outline.point_count();
+        if count == 0 {
+            return None;
+        }
+        let key = outline.key();
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(range) = inner.ranges.get(&key) {
+            return Some(*range);
+        }
+        if inner.points.len() + count > SHAPE_TABLE_MAX_POINTS {
+            return None;
+        }
+        let start = inner.points.len() as u32;
+        let points = std::sync::Arc::make_mut(&mut inner.points);
+        for contour in outline.contours.iter().filter(|c| c.len() >= 3) {
+            for (i, p) in contour.iter().chain(std::iter::once(&contour[0])).enumerate() {
+                points.push([p[0], p[1], if i == 0 { 1.0 } else { 0.0 }, 0.0]);
+            }
+        }
+        inner.version += 1;
+        inner.ranges.insert(key, (start, count as u32));
+        Some((start, count as u32))
+    }
+
+    /// The points and a number that changes when they do (the renderers upload them when it changed).
+    pub fn points(&self) -> (u64, std::sync::Arc<Vec<[f32; 4]>>) {
+        let inner = self.inner.lock().unwrap();
+        (inner.version, inner.points.clone())
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 #[repr(C)]
 #[expect(missing_docs)]
@@ -1415,6 +1498,9 @@ pub struct PolychromeSprite {
     pub color_kind: u32,
     pub color_params: [f32; 12],
     pub color_pad: u32,
+    /// The outline a picture is cut to: where its points start in the shape table (`Scene::shape_table`) and how many there are; 0 points: none (K0119 B).
+    pub shape_start: u32,
+    pub shape_count: u32,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,

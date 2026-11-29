@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Background, Bounds, ColorTransform, BorderStyle, Corners, Edges, FontId, GlyphId, Hsla, PathOutline, Pixels,
+    Background, Bounds, ColorTransform, ShapeOutline, BorderStyle, Corners, Edges, FontId, GlyphId, Hsla, PathOutline, Pixels,
     Point, RenderImage, TransformationMatrix,
 };
 
@@ -87,6 +87,8 @@ pub enum PaintRecord {
         color: ColorTransform,
         /// Cut to the ellipse inscribed in `crop` (K0119).
         elliptical: bool,
+        /// Cut to this outline (in 0..1 of `crop`; K0119 B).
+        outline: Option<Arc<ShapeOutline>>,
         /// The corners' radii.
         corner_radii: Corners<Pixels>,
         /// The image (BGRA).

@@ -26,7 +26,7 @@ use crate::{
     ColorTransform, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
     Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
     RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
-    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, SceneSnapshot, Shadow,
+    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, SceneSnapshot, ShapeOutline, ShapeTable, Shadow,
     SharedString, Size, StrikethroughStyle, Style, SubpixelSprite, SubscriberSet, Subscription,
     SystemWindowTab, SystemWindowTabController, TabStopMap, TaffyLayoutEngine, Task,
     TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
@@ -1187,6 +1187,8 @@ pub struct Window {
     paint_record: Option<Vec<PaintRecord>>,
     /// Recording only: the painted commands are recorded, not drawn (see
     /// `record_paints_only`).
+    /// The outlines pictures are cut to (see [`ShapeOutline`]), shared with the scenes.
+    shape_table: Arc<ShapeTable>,
     paint_record_only: bool,
     prewarm_glyph_variants: bool,
     cached_offscreens: FxHashMap<crate::OffscreenId, (u64, f32)>,
@@ -2047,11 +2049,13 @@ impl Window {
 
         platform_window.map_window().unwrap();
 
+        let shape_table = Arc::new(ShapeTable::default());
         Ok(Window {
             handle,
             invalidator,
             removed: false,
             paint_record: None,
+            shape_table: shape_table.clone(),
             paint_record_only: false,
             prewarm_glyph_variants: false,
             cached_offscreens: FxHashMap::default(),
@@ -2078,8 +2082,16 @@ impl Window {
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input_active: false,
-            rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
-            next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+            rendered_frame: {
+                let mut frame = Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone()));
+                frame.scene.shape_table = shape_table.clone();
+                frame
+            },
+            next_frame: {
+                let mut frame = Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone()));
+                frame.scene.shape_table = shape_table.clone();
+                frame
+            },
             next_frame_callbacks,
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
@@ -5126,6 +5138,8 @@ impl Window {
                 color_kind: 0,
                 color_params: [0.0; 12],
                 color_pad: 0,
+                shape_start: 0,
+                shape_count: 0,
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
@@ -5277,6 +5291,27 @@ impl Window {
         flip_v: bool,
         color: ColorTransform,
     ) -> Result<()> {
+        self.paint_image_cut(bounds, image_bounds, corner_radii, elliptical, None, data, frame_index, grayscale, rotation, flip_h, flip_v, color)
+    }
+
+    /// `paint_image_shaped` that may cut the picture to an outline instead (`outline`: contours in 0..1 of `bounds`, as a polygon; the even-odd rule; the outline wins over
+    /// `elliptical` and the corner radii). An outline the table has no room for leaves the picture uncut. Added in ibisOffice's fork (K0119 B).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_image_cut(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        elliptical: bool,
+        outline: Option<&ShapeOutline>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        rotation: f32,
+        flip_h: bool,
+        flip_v: bool,
+        color: ColorTransform,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -5297,6 +5332,7 @@ impl Window {
             flip_v,
             color,
             elliptical,
+            outline: outline.cloned().map(Arc::new),
             corner_radii,
             image: data.clone(),
             frame_index,
@@ -5363,6 +5399,7 @@ impl Window {
             .scale(self.scale_factor());
         let opacity = self.element_opacity();
 
+        let shape = outline.and_then(|o| self.shape_table.insert(o)).unwrap_or((0, 0));
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
             flip: (flip_h as u32) | ((flip_v as u32) << 1) | ((elliptical as u32) << 2),
@@ -5381,6 +5418,8 @@ impl Window {
             color_kind: color.kind,
             color_params: color.params,
             color_pad: 0,
+            shape_start: shape.0,
+            shape_count: shape.1,
         });
         Ok(())
     }
