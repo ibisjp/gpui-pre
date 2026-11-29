@@ -38,6 +38,34 @@ pub fn max_texture_size() -> Option<u32> {
     }
 }
 
+// Modified by ibis inc. (2026-11-29, issue #323 X103): what the system says about its graphics memory, for the application to size its limit by, and the driver's own count of what it has
+// given out (to check this module's count against; Metal's `currentAllocatedSize`).
+static BUDGET: AtomicUsize = AtomicUsize::new(0);
+static DRIVER_PROBE: std::sync::OnceLock<fn() -> usize> = std::sync::OnceLock::new();
+
+/// The graphics memory the system recommends an application stay within, in bytes (Metal: `recommendedMaxWorkingSetSize`), said by the platform layer; `None` until then.
+pub fn set_budget(bytes: usize) {
+    BUDGET.store(bytes, Ordering::Relaxed);
+}
+
+/// The budget the system recommends, if a platform layer said.
+pub fn budget() -> Option<usize> {
+    match BUDGET.load(Ordering::Relaxed) {
+        0 => None,
+        bytes => Some(bytes),
+    }
+}
+
+/// The platform layer gives a function that asks the driver how much graphics memory it has allocated now (the first one given is kept).
+pub fn set_driver_probe(probe: fn() -> usize) {
+    let _ = DRIVER_PROBE.set(probe);
+}
+
+/// What the driver says it has allocated now, if a platform layer gave a way to ask.
+pub fn driver_allocated() -> Option<usize> {
+    DRIVER_PROBE.get().map(|probe| probe())
+}
+
 static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
 static WARNINGS: AtomicU64 = AtomicU64::new(0);
 
