@@ -1517,7 +1517,8 @@ impl TexturedQuad {
 #[allow(missing_docs)]
 pub struct MeshVertex {
     pub position: [f32; 3],
-    pub pad0: f32,
+    /// The vertex's shade (1: as the mesh's `shade` says): it multiplies the colors at this corner and is interpolated across the triangle (K0119-era #88: smooth cloth).
+    pub shade: f32,
     pub uv: [f32; 2],
     pub pad1: [f32; 2],
 }
@@ -1525,7 +1526,13 @@ pub struct MeshVertex {
 impl MeshVertex {
     /// A vertex at `position` showing the texture's point `uv`.
     pub fn new(position: [f32; 3], uv: [f32; 2]) -> Self {
-        Self { position, pad0: 0., uv, pad1: [0.; 2] }
+        Self { position, shade: 1.0, uv, pad1: [0.; 2] }
+    }
+
+    /// The same vertex with its own shade (it multiplies the mesh's, and is interpolated across the triangle).
+    pub fn with_shade(mut self, shade: f32) -> Self {
+        self.shade = shade;
+        self
     }
 }
 
