@@ -5116,7 +5116,9 @@ impl Window {
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
                 order: 0,
-                pad: 0,
+                flip: 0,
+                rotation: 0.0,
+                rotation_pad: 0,
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
@@ -5209,6 +5211,25 @@ impl Window {
         data: Arc<RenderImage>,
         frame_index: usize,
         grayscale: bool,
+    ) -> Result<()> {
+        self.paint_image_transformed(bounds, image_bounds, corner_radii, data, frame_index, grayscale, 0.0, false, false)
+    }
+
+    /// `paint_image` with the picture mirrored (`flip_h` left-right, `flip_v` top-bottom, done first) and then turned clockwise by
+    /// `rotation` radians about the center of the visible region (the GPU does it; one texture serves every angle).
+    /// Added in ibisOffice's fork (K0119). Rotation and flips are not recorded in the vector export yet.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_image_transformed(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        rotation: f32,
+        flip_h: bool,
+        flip_v: bool,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
@@ -5319,7 +5340,9 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            pad: 0,
+            flip: (flip_h as u32) | ((flip_v as u32) << 1),
+            rotation,
+            rotation_pad: 0,
             grayscale: grayscale.into(),
             bounds: visible_bounds_snapped,
             content_mask,
