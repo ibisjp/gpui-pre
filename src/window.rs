@@ -5379,7 +5379,8 @@ impl Window {
             }
         }
 
-        let visible_bounds_snapped = self.snap_bounds(visible_bounds);
+        // A turned picture is placed where it is, not on the device pixels (as the SVG it replaces was, and as Office's own PDF has it): K0119.
+        let visible_bounds_snapped = if rotation != 0.0 { visible_bounds.scale(self.scale_factor()) } else { self.snap_bounds(visible_bounds) };
 
         // The part of the picture that shows, as a rectangle of the whole tile (not rounded to texels: K0119 stage 2).
         let uv = if visible_bounds == image_bounds {
