@@ -1406,7 +1406,7 @@ pub struct ShapeOutline {
 }
 
 impl ShapeOutline {
-    /// How many points the table keeps for it (each contour's first point is repeated at its end).
+    /// How many points the outline has in the table (each contour's first point is repeated at its end).
     pub fn point_count(&self) -> usize {
         self.contours.iter().filter(|c| c.len() >= 3).map(|c| c.len() + 1).sum()
     }
@@ -1423,6 +1423,95 @@ impl ShapeOutline {
         }
         hasher.finish()
     }
+}
+
+
+/// The cells of the grid over an outline's frame (per side): a pixel looks only at the edges near its cell.
+pub const SHAPE_GRID: usize = 16;
+
+/// The distance from the segment `a` to `b` to the rectangle (x0, y0) to (x1, y1) (0 when they meet).
+fn segment_rect_distance(a: [f32; 2], b: [f32; 2], rect: [f32; 4]) -> f32 {
+    let [x0, y0, x1, y1] = rect;
+    // The segment meets the rectangle: an end inside it, or a crossing of one of its sides.
+    let inside = |p: [f32; 2]| p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1;
+    let point_segment = |p: [f32; 2], s: [f32; 2], e: [f32; 2]| {
+        let (dx, dy) = (e[0] - s[0], e[1] - s[1]);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 1e-20 { (((p[0] - s[0]) * dx + (p[1] - s[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let (qx, qy) = (s[0] + t * dx - p[0], s[1] + t * dy - p[1]);
+        (qx * qx + qy * qy).sqrt()
+    };
+    let cross = |p: [f32; 2], q: [f32; 2], r: [f32; 2], s: [f32; 2]| {
+        let o = |u: [f32; 2], v: [f32; 2], w: [f32; 2]| (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0]);
+        (o(p, q, r) > 0.0) != (o(p, q, s) > 0.0) && (o(r, s, p) > 0.0) != (o(r, s, q) > 0.0)
+    };
+    let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    if inside(a) || inside(b) {
+        return 0.0;
+    }
+    for i in 0..4 {
+        if cross(a, b, corners[i], corners[(i + 1) % 4]) {
+            return 0.0;
+        }
+    }
+    let mut d = f32::MAX;
+    for corner in corners {
+        d = d.min(point_segment(corner, a, b));
+    }
+    for p in [a, b] {
+        // The nearest point of the rectangle to the end.
+        let q = [p[0].clamp(x0, x1), p[1].clamp(y0, y1)];
+        d = d.min(((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt());
+    }
+    d
+}
+
+/// The table's points for an outline: a header (the number of points, the grid's side), the points (x, y, 1 on the first of a contour, 0; each contour closed by its first
+/// point repeated), the grid's cells (where its edges are in the list of edges, how many, 1 if the middle of the cell's left side is inside the outline by the even-odd
+/// rule, 0), and the list of edges (the index of an edge's first point): the cell's edges are those within one cell's width of it. A pixel then needs only its cell's edges:
+/// the nearest one for the distance, and the ones that the way from the cell's left side to the pixel crosses for the inside.
+fn build_shape(outline: &ShapeOutline) -> Vec<[f32; 4]> {
+    let mut points: Vec<[f32; 4]> = Vec::new();
+    for contour in outline.contours.iter().filter(|c| c.len() >= 3) {
+        for (i, p) in contour.iter().chain(std::iter::once(&contour[0])).enumerate() {
+            points.push([p[0], p[1], if i == 0 { 1.0 } else { 0.0 }, 0.0]);
+        }
+    }
+    let edges: Vec<usize> = (0..points.len().saturating_sub(1)).filter(|k| points[k + 1][2] < 0.5).collect();
+    let g = SHAPE_GRID;
+    let step = 1.0 / g as f32;
+    let mut cells: Vec<[f32; 4]> = Vec::with_capacity(g * g);
+    let mut indices: Vec<[f32; 4]> = Vec::new();
+    for iy in 0..g {
+        for ix in 0..g {
+            let rect = [ix as f32 * step, iy as f32 * step, (ix + 1) as f32 * step, (iy + 1) as f32 * step];
+            let first = indices.len();
+            for &k in &edges {
+                if segment_rect_distance([points[k][0], points[k][1]], [points[k + 1][0], points[k + 1][1]], rect) <= step {
+                    indices.push([k as f32, 0.0, 0.0, 0.0]);
+                }
+            }
+            // The middle of the cell's left side is inside when a ray to the left crosses an odd number of edges.
+            let (cx, cy) = (rect[0], (rect[1] + rect[3]) / 2.0);
+            let mut odd = false;
+            for &k in &edges {
+                let (a, b) = (points[k], points[k + 1]);
+                if (a[1] <= cy) != (b[1] <= cy) {
+                    let x = a[0] + (cy - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                    if x < cx {
+                        odd = !odd;
+                    }
+                }
+            }
+            cells.push([first as f32, (indices.len() - first) as f32, if odd { 1.0 } else { 0.0 }, 0.0]);
+        }
+    }
+    let mut out = Vec::with_capacity(1 + points.len() + cells.len() + indices.len());
+    out.push([points.len() as f32, g as f32, 0.0, 0.0]);
+    out.extend(points);
+    out.extend(cells);
+    out.extend(indices);
+    out
 }
 
 /// The most points the table holds; more are not kept (the picture is then not cut: callers keep outlines small).
@@ -1454,19 +1543,16 @@ impl ShapeTable {
         if let Some(range) = inner.ranges.get(&key) {
             return Some(*range);
         }
-        if inner.points.len() + count > SHAPE_TABLE_MAX_POINTS {
+        let built = build_shape(outline);
+        if inner.points.len() + built.len() > SHAPE_TABLE_MAX_POINTS {
             return None;
         }
         let start = inner.points.len() as u32;
-        let points = std::sync::Arc::make_mut(&mut inner.points);
-        for contour in outline.contours.iter().filter(|c| c.len() >= 3) {
-            for (i, p) in contour.iter().chain(std::iter::once(&contour[0])).enumerate() {
-                points.push([p[0], p[1], if i == 0 { 1.0 } else { 0.0 }, 0.0]);
-            }
-        }
+        let len = built.len() as u32;
+        std::sync::Arc::make_mut(&mut inner.points).extend(built);
         inner.version += 1;
-        inner.ranges.insert(key, (start, count as u32));
-        Some((start, count as u32))
+        inner.ranges.insert(key, (start, len));
+        Some((start, len))
     }
 
     /// The points and a number that changes when they do (the renderers upload them when it changed).
