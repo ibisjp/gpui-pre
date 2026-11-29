@@ -8,8 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 /// What a block of graphics memory is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A texture of a sprite atlas (glyphs, images, paths).
+    /// The regions of the tiles in a sprite atlas texture (glyphs, small images, paths).
     Atlas,
+    // Modified by ibis inc. (2026-11-29, issue #323 A01): a picture too big for the atlas has a texture of its own, recorded apart from the atlas's tiles.
+    /// A texture of its own for one picture (a picture wider or taller than the atlas takes), its bytes.
+    Dedicated,
     /// An offscreen pass (the slide show's retained pictures, effects).
     Offscreen,
     /// A vertex or index buffer.
@@ -20,8 +23,8 @@ pub enum Kind {
     Picture,
 }
 
-const KINDS: usize = 5;
-static BYTES: [AtomicUsize; KINDS] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+const KINDS: usize = 6;
+static BYTES: [AtomicUsize; KINDS] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
 
 static MAX_TEXTURE: AtomicU32 = AtomicU32::new(0);
 
