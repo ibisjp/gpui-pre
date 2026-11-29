@@ -608,7 +608,8 @@ impl Asset for ImageDecoder {
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let renderer = cx.svg_renderer();
-        async move { source.to_image_data(renderer).map_err(Into::into) }
+        // A picture GPUI loads itself is not kept decoded either (ibisOffice #323 C05, modified by ibis inc.): it lets its pixels go once they are in the sprite atlas.
+        async move { source.to_releasable_image_data(renderer).map_err(Into::into) }
     }
 }
 
