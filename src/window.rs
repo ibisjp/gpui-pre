@@ -5119,6 +5119,10 @@ impl Window {
                 flip: 0,
                 rotation: 0.0,
                 rotation_pad: 0,
+                uv_left: 0.0,
+                uv_top: 0.0,
+                uv_width: 1.0,
+                uv_height: 1.0,
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
@@ -5241,9 +5245,14 @@ impl Window {
             return Ok(());
         }
         let opacity = self.element_opacity();
+        let turned = rotation != 0.0 || flip_h || flip_v;
         self.record_paint(|clip| PaintRecord::Image {
             bounds: image_bounds,
-            clip: clip.intersect(&bounds),
+            clip: if turned { clip } else { clip.intersect(&bounds) },
+            crop: visible_bounds,
+            rotation,
+            flip_h,
+            flip_v,
             corner_radii,
             image: data.clone(),
             frame_index,
@@ -5292,44 +5301,16 @@ impl Window {
 
         let visible_bounds_snapped = self.snap_bounds(visible_bounds);
 
-        let sub_tile = if visible_bounds == image_bounds {
-            tile
+        // The part of the picture that shows, as a rectangle of the whole tile (not rounded to texels: K0119 stage 2).
+        let uv = if visible_bounds == image_bounds {
+            [0.0, 0.0, 1.0, 1.0]
         } else {
-            let x_offset_ratio =
-                (visible_bounds.origin.x - image_bounds.origin.x) / image_bounds.size.width;
-            let y_offset_ratio =
-                (visible_bounds.origin.y - image_bounds.origin.y) / image_bounds.size.height;
-            let width_ratio = visible_bounds.size.width / image_bounds.size.width;
-            let height_ratio = visible_bounds.size.height / image_bounds.size.height;
-
-            let tile_origin_x = tile.bounds.origin.x.0;
-            let tile_origin_y = tile.bounds.origin.y.0;
-            let tile_width = tile.bounds.size.width.0;
-            let tile_height = tile.bounds.size.height.0;
-
-            let sub_origin_x = tile_origin_x + (x_offset_ratio * tile_width as f32).round() as i32;
-            let sub_origin_y = tile_origin_y + (y_offset_ratio * tile_height as f32).round() as i32;
-            let sub_width = (width_ratio * tile_width as f32).round() as i32;
-            let sub_height = (height_ratio * tile_height as f32).round() as i32;
-
-            let max_x = tile_origin_x + tile_width;
-            let max_y = tile_origin_y + tile_height;
-
-            let clamped_origin_x = sub_origin_x.clamp(tile_origin_x, max_x);
-            let clamped_origin_y = sub_origin_y.clamp(tile_origin_y, max_y);
-            let clamped_width = sub_width.min(max_x - clamped_origin_x).max(0);
-            let clamped_height = sub_height.min(max_y - clamped_origin_y).max(0);
-
-            AtlasTile {
-                bounds: Bounds {
-                    origin: point(
-                        DevicePixels(clamped_origin_x),
-                        DevicePixels(clamped_origin_y),
-                    ),
-                    size: size(DevicePixels(clamped_width), DevicePixels(clamped_height)),
-                },
-                ..tile
-            }
+            [
+                (visible_bounds.origin.x - image_bounds.origin.x) / image_bounds.size.width,
+                (visible_bounds.origin.y - image_bounds.origin.y) / image_bounds.size.height,
+                visible_bounds.size.width / image_bounds.size.width,
+                visible_bounds.size.height / image_bounds.size.height,
+            ]
         };
 
         let content_mask = self.snapped_content_mask();
@@ -5347,8 +5328,12 @@ impl Window {
             bounds: visible_bounds_snapped,
             content_mask,
             corner_radii,
-            tile: sub_tile,
+            tile,
             opacity,
+            uv_left: uv[0],
+            uv_top: uv[1],
+            uv_width: uv[2],
+            uv_height: uv[3],
         });
         Ok(())
     }

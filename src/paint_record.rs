@@ -73,8 +73,16 @@ pub enum PaintRecord {
     Image {
         /// Where the whole image is drawn.
         bounds: Bounds<Pixels>,
-        /// The part shown, within the content mask.
+        /// The part shown, within the content mask (when the image is turned or mirrored: the content mask alone; the part shown is `crop`).
         clip: Bounds<Pixels>,
+        /// The part of the image that shows, before it is mirrored and turned (K0119).
+        crop: Bounds<Pixels>,
+        /// Clockwise turn about the middle of `crop`, in radians (K0119).
+        rotation: f32,
+        /// Mirrored left-right (before the turn).
+        flip_h: bool,
+        /// Mirrored top-bottom (before the turn).
+        flip_v: bool,
         /// The corners' radii.
         corner_radii: Corners<Pixels>,
         /// The image (BGRA).
