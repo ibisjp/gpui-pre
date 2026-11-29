@@ -52,6 +52,8 @@ pub struct RenderImage {
     pub(crate) scale_factor: f32,
     data: SmallVec<[Frame; 1]>,
     releasable: Option<Releasable>,
+    /// The frame of an animation the sprite atlas has now (modified by ibis inc., ibisOffice K0120: only the frame that is shown takes a texture); `usize::MAX` for none.
+    shown_frame: AtomicUsize,
 }
 
 /// The pixels of an image that can be let go and read again (see [`RenderImage::new_releasable`]).
@@ -98,6 +100,16 @@ impl RenderImage {
             scale_factor: 1.0,
             data: data.into(),
             releasable: None,
+            shown_frame: AtomicUsize::new(usize::MAX),
+        }
+    }
+
+    /// Says that `frame` is the frame of this animation that is drawn now and returns the one that was before it, if any (modified by ibis inc., ibisOffice K0120): the caller
+    /// takes the frame that is not shown any more out of the sprite atlas, so that an animation has the one texture of the frame it shows and not one for each frame it has played.
+    pub fn swap_shown_frame(&self, frame: usize) -> Option<usize> {
+        match self.shown_frame.swap(frame, SeqCst) {
+            usize::MAX => None,
+            before => Some(before),
         }
     }
 

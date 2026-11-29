@@ -5259,6 +5259,15 @@ impl Window {
             .expect("Callback above only returns Some");
         // The atlas has the pixels: a releasable image lets its own copy go (an animation's other frames are read again when they are drawn).
         data.release_pixels();
+        // An animation has the texture of the frame it shows, not one for every frame it has played (modified by ibis inc., ibisOffice K0120): the frame it showed before is
+        // taken out of the atlas (and read again, from the compressed bytes, when it comes round again).
+        if data.frame_count() > 1 {
+            if let Some(before) = data.swap_shown_frame(frame_index) {
+                if before != frame_index {
+                    self.sprite_atlas.remove(&RenderImageParams { image_id: data.id, frame_index: before }.into());
+                }
+            }
+        }
 
         let visible_bounds_snapped = self.snap_bounds(visible_bounds);
 
