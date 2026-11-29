@@ -1332,6 +1332,8 @@ impl From<SubpixelSprite> for Primitive {
 /// its coefficients in `params`, nothing else changes.
 ///
 /// * kind 0: none.
+/// * kind 2: an opacity from the color. `params[0..3]` weights the red, green and blue, `params[3]` is added; the sum, kept between 0 and 1, multiplies the alpha (the
+///   colors are left as they are, as the sprite's own opacity leaves them). A transparent color and an opacity are of this kind (K0119).
 /// * kind 1: a matrix. `params[0..9]` is a 3 x 3 matrix (rows), `params[9..12]` the offset, both on the color (red, green, blue in 0..1; the
 ///   alpha is kept): out = M * rgb + offset * alpha (the picture's colors are premultiplied by its alpha, so the offset is too). Gray, a
 ///   duotone, sepia, an inversion are all of this kind.
@@ -1352,6 +1354,26 @@ impl ColorTransform {
         }
         params[9..12].copy_from_slice(&offset);
         Self { kind: 1, params }
+    }
+
+    /// A color made transparent: the pixel's opacity falls the nearer its color is to `clear` (red, green, blue in 0..1), by the sum over the channels of
+    /// `slope` times the way it is away from it, in the direction of the farther end of the channel (as the SVG filter this replaces: `slope` 85).
+    pub fn transparent_color(clear: [f32; 3], slope: f32) -> Self {
+        let mut params = [0.0; 12];
+        for c in 0..3 {
+            // A channel at or above one half counts away from it downward, below it upward.
+            let sign = if clear[c] >= 128.0 / 255.0 { -1.0 } else { 1.0 };
+            params[c] = sign * slope;
+            params[3] -= sign * slope * clear[c];
+        }
+        Self { kind: 2, params }
+    }
+
+    /// Every pixel's opacity multiplied by `opacity` (0 to 1).
+    pub fn opacity(opacity: f32) -> Self {
+        let mut params = [0.0; 12];
+        params[3] = opacity;
+        Self { kind: 2, params }
     }
 
     /// The luminance (Rec. 709) as gray.
