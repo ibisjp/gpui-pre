@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Background, Bounds, BorderStyle, Corners, Edges, FontId, GlyphId, Hsla, PathOutline, Pixels,
+    Background, Bounds, ColorTransform, BorderStyle, Corners, Edges, FontId, GlyphId, Hsla, PathOutline, Pixels,
     Point, RenderImage, TransformationMatrix,
 };
 
@@ -83,6 +83,8 @@ pub enum PaintRecord {
         flip_h: bool,
         /// Mirrored top-bottom (before the turn).
         flip_v: bool,
+        /// The color transform put on the picture (K0119 stage 3).
+        color: ColorTransform,
         /// The corners' radii.
         corner_radii: Corners<Pixels>,
         /// The image (BGRA).

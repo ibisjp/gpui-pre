@@ -724,6 +724,9 @@ impl Primitive {
                     uv_top: s.uv_top,
                     uv_width: s.uv_width,
                     uv_height: s.uv_height,
+                    color_kind: s.color_kind,
+                    color_params: s.color_params,
+                    color_pad: 0,
                     grayscale: s.grayscale,
                     opacity: s.opacity,
                     bounds: scale_bounds(s.bounds),
@@ -1323,6 +1326,51 @@ impl From<SubpixelSprite> for Primitive {
     }
 }
 
+/// A color transform the GPU puts on every pixel of a picture: a kind and its coefficients (added in ibisOffice's fork, K0119 stage 3).
+///
+/// The shaders of the three renderers switch on `kind` in one function (`apply_color_transform`); a new transform is a new kind there and
+/// its coefficients in `params`, nothing else changes.
+///
+/// * kind 0: none.
+/// * kind 1: a matrix. `params[0..9]` is a 3 x 3 matrix (rows), `params[9..12]` the offset, both on the color (red, green, blue in 0..1; the
+///   alpha is kept): out = M * rgb + offset * alpha (the picture's colors are premultiplied by its alpha, so the offset is too). Gray, a
+///   duotone, sepia, an inversion are all of this kind.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct ColorTransform {
+    /// 0: none; 1: a matrix (see above); others are for later (e.g. a CMYK filter).
+    pub kind: u32,
+    /// The coefficients of `kind`.
+    pub params: [f32; 12],
+}
+
+impl ColorTransform {
+    /// A color matrix (rows) and an offset.
+    pub fn matrix(m: [[f32; 3]; 3], offset: [f32; 3]) -> Self {
+        let mut params = [0.0; 12];
+        for (r, row) in m.iter().enumerate() {
+            params[r * 3..r * 3 + 3].copy_from_slice(row);
+        }
+        params[9..12].copy_from_slice(&offset);
+        Self { kind: 1, params }
+    }
+
+    /// The luminance (Rec. 709) as gray.
+    pub fn grayscale() -> Self {
+        let w = [0.2126, 0.7152, 0.0722];
+        Self::matrix([w, w, w], [0.0; 3])
+    }
+
+    /// The luminance mapped from `dark` (black) to `light` (white), each (red, green, blue) in 0..1: a duotone.
+    pub fn duotone(dark: [f32; 3], light: [f32; 3]) -> Self {
+        let w = [0.2126, 0.7152, 0.0722];
+        let row = |c: usize| {
+            let d = light[c] - dark[c];
+            [w[0] * d, w[1] * d, w[2] * d]
+        };
+        Self::matrix([row(0), row(1), row(2)], dark)
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 #[repr(C)]
 #[expect(missing_docs)]
@@ -1341,6 +1389,10 @@ pub struct PolychromeSprite {
     pub uv_top: f32,
     pub uv_width: f32,
     pub uv_height: f32,
+    /// The kind of color transform put on the sample (`ColorTransform::kind`: 0 none) and its coefficients (K0119 stage 3).
+    pub color_kind: u32,
+    pub color_params: [f32; 12],
+    pub color_pad: u32,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,

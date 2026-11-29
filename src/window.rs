@@ -23,7 +23,7 @@ use crate::{
     Hsla, InputHandler, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke,
     KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite,
     MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels, PlatformAtlas,
-    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    ColorTransform, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
     Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
     RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
     SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, SceneSnapshot, Shadow,
@@ -5123,6 +5123,9 @@ impl Window {
                 uv_top: 0.0,
                 uv_width: 1.0,
                 uv_height: 1.0,
+                color_kind: 0,
+                color_params: [0.0; 12],
+                color_pad: 0,
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
@@ -5235,6 +5238,25 @@ impl Window {
         flip_h: bool,
         flip_v: bool,
     ) -> Result<()> {
+        self.paint_image_effect(bounds, image_bounds, corner_radii, data, frame_index, grayscale, rotation, flip_h, flip_v, ColorTransform::default())
+    }
+
+    /// `paint_image_transformed` with a color transform (`ColorTransform`: a matrix such as gray or a duotone, or a kind added later) put on every pixel
+    /// by the GPU. Added in ibisOffice's fork (K0119 stage 3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_image_effect(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        rotation: f32,
+        flip_h: bool,
+        flip_v: bool,
+        color: ColorTransform,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -5253,6 +5275,7 @@ impl Window {
             rotation,
             flip_h,
             flip_v,
+            color,
             corner_radii,
             image: data.clone(),
             frame_index,
@@ -5334,6 +5357,9 @@ impl Window {
             uv_top: uv[1],
             uv_width: uv[2],
             uv_height: uv[3],
+            color_kind: color.kind,
+            color_params: color.params,
+            color_pad: 0,
         });
         Ok(())
     }
