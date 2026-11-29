@@ -5586,6 +5586,8 @@ impl Window {
                     [v.position[0] * scale, v.position[1] * scale, v.position[2] * scale],
                     v.uv,
                 )
+                // (The vertex's shade is kept: it was dropped here, so the cloth's folds were not shaded at all.)
+                .with_shade(v.shade)
             })
             .collect();
         // The box the mesh covers on the screen; with a vertex behind the eye, the whole mask.
