@@ -1336,6 +1336,7 @@ impl From<SubpixelSprite> for Primitive {
 /// its coefficients in `params`, nothing else changes.
 ///
 /// * kind 0: none.
+/// * kind 3: a CMYK press's look (`cmyk`): `params[0]` black generation, `params[1]` ink limit, `params[2..5]` the paper, `params[5]` the lightest black.
 /// * kind 2: an opacity from the color. `params[0..3]` weights the red, green and blue, `params[3]` is added; the sum, kept between 0 and 1, multiplies the alpha (the
 ///   colors are left as they are, as the sprite's own opacity leaves them). A transparent color and an opacity are of this kind (K0119).
 /// * kind 1: a matrix. `params[0..9]` is a 3 x 3 matrix (rows), `params[9..12]` the offset, both on the color (red, green, blue in 0..1; the
@@ -1378,6 +1379,71 @@ impl ColorTransform {
         let mut params = [0.0; 12];
         params[3] = opacity;
         Self { kind: 2, params }
+    }
+
+    /// A CMYK press's look of the colors (K0124): each color is split into cyan, magenta, yellow and black (the black is `black_generation` of the gray part: 0 to 1), the
+    /// inks are kept to `ink_limit` in all (0 to 4, as a share: 3.0 is 300 %), and the colors are made again as the inks on `paper` (red, green, blue in 0..1) with a full
+    /// black no darker than `black_level` (0 to 1). A formula, not a profile (kind 3 of the shaders).
+    pub fn cmyk(black_generation: f32, ink_limit: f32, paper: [f32; 3], black_level: f32) -> Self {
+        let mut params = [0.0; 12];
+        params[0] = black_generation;
+        params[1] = ink_limit;
+        params[2..5].copy_from_slice(&paper);
+        params[5] = black_level;
+        Self { kind: 3, params }
+    }
+
+    /// The transformed color of one pixel (red, green, blue, alpha in 0..1, the colors not multiplied by the alpha): the reference of the shaders' `apply_color_transform`
+    /// (the shaders and this give the same within 1/255), used where the pixels are made on the CPU (the PDF export).
+    pub fn apply_unit(&self, rgba: [f32; 4]) -> [f32; 4] {
+        let p = &self.params;
+        let [r, g, b, a] = rgba;
+        match self.kind {
+            1 => {
+                // A matrix and an offset (the offset times the alpha), kept between 0 and the alpha.
+                let out = [
+                    p[0] * r + p[1] * g + p[2] * b + p[9] * a,
+                    p[3] * r + p[4] * g + p[5] * b + p[10] * a,
+                    p[6] * r + p[7] * g + p[8] * b + p[11] * a,
+                ];
+                [out[0].clamp(0.0, a), out[1].clamp(0.0, a), out[2].clamp(0.0, a), a]
+            }
+            2 => {
+                // An opacity from the color: the alpha is multiplied, the colors are as they are.
+                let m = (p[0] * r + p[1] * g + p[2] * b + p[3]).clamp(0.0, 1.0);
+                [r, g, b, a * m]
+            }
+            3 => {
+                let (c, m, y) = (1.0 - r, 1.0 - g, 1.0 - b);
+                let k = p[0].clamp(0.0, 1.0) * c.min(m).min(y);
+                let d = (1.0 - k).max(1e-6);
+                let (mut c, mut m, mut y, mut k) = ((c - k) / d, (m - k) / d, (y - k) / d, k);
+                let total = c + m + y + k;
+                if total > p[1] && total > 1e-6 {
+                    let f = (p[1] / total).max(0.0);
+                    (c, m, y, k) = (c * f, m * f, y * f, k * f);
+                }
+                let ink = |v: f32| (1.0 - v) * (1.0 - k);
+                let lift = p[5].clamp(0.0, 1.0);
+                let out = |paper: f32, v: f32| lift + (1.0 - lift) * paper * ink(v);
+                [out(p[2], c), out(p[3], m), out(p[4], y), a]
+            }
+            _ => rgba,
+        }
+    }
+
+    /// `apply_unit` on RGBA bytes (the colors not multiplied by the alpha).
+    pub fn apply_rgba(&self, rgba: &mut [u8]) {
+        if self.kind == 0 {
+            return;
+        }
+        for pixel in rgba.chunks_exact_mut(4) {
+            let unit = |v: u8| f32::from(v) / 255.0;
+            let out = self.apply_unit([unit(pixel[0]), unit(pixel[1]), unit(pixel[2]), unit(pixel[3])]);
+            for (to, v) in pixel.iter_mut().zip(out) {
+                *to = (v * 255.0).round() as u8;
+            }
+        }
     }
 
     /// The luminance (Rec. 709) as gray.
