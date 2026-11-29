@@ -85,6 +85,8 @@ pub enum PaintRecord {
         flip_v: bool,
         /// The color transform put on the picture (K0119 stage 3).
         color: ColorTransform,
+        /// Cut to the ellipse inscribed in `crop` (K0119).
+        elliptical: bool,
         /// The corners' radii.
         corner_radii: Corners<Pixels>,
         /// The image (BGRA).

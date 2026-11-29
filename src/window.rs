@@ -5257,6 +5257,26 @@ impl Window {
         flip_v: bool,
         color: ColorTransform,
     ) -> Result<()> {
+        self.paint_image_shaped(bounds, image_bounds, corner_radii, false, data, frame_index, grayscale, rotation, flip_h, flip_v, color)
+    }
+
+    /// `paint_image_effect` that may cut the picture to the ellipse inscribed in the visible part (`elliptical`; the corner radii are then left out). Added in
+    /// ibisOffice's fork (K0119: a picture cut to an ellipse).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_image_shaped(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        elliptical: bool,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        rotation: f32,
+        flip_h: bool,
+        flip_v: bool,
+        color: ColorTransform,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -5276,6 +5296,7 @@ impl Window {
             flip_h,
             flip_v,
             color,
+            elliptical,
             corner_radii,
             image: data.clone(),
             frame_index,
@@ -5344,7 +5365,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            flip: (flip_h as u32) | ((flip_v as u32) << 1),
+            flip: (flip_h as u32) | ((flip_v as u32) << 1) | ((elliptical as u32) << 2),
             rotation,
             rotation_pad: 0,
             grayscale: grayscale.into(),

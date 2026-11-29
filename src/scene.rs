@@ -1398,7 +1398,7 @@ impl ColorTransform {
 #[expect(missing_docs)]
 pub struct PolychromeSprite {
     pub order: DrawOrder,
-    /// Bit 0: the picture is mirrored left-right, bit 1: top-bottom (before the rotation).
+    /// Bit 0: the picture is mirrored left-right, bit 1: top-bottom (before the rotation), bit 2: it is cut to the ellipse inscribed in `bounds` (K0119).
     /// Added in ibisOffice's fork (K0119); this word was padding.
     pub flip: u32,
     pub grayscale: PaddedBool32,
