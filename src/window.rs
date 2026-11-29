@@ -9849,6 +9849,58 @@ mod tests {
             })
             .unwrap();
     }
+
+    /// K0120 (ibisOffice): an animation has the atlas texture of the frame it shows only; the frames it has played are taken out of the atlas, and a picture of one frame stays.
+    #[gpui::test]
+    fn an_animation_keeps_only_the_frame_it_shows_in_the_atlas(cx: &mut TestAppContext) {
+        use crate::{AtlasKey, Corners, RenderImage, RenderImageParams};
+        use std::sync::Arc;
+
+        struct Animation {
+            image: Arc<RenderImage>,
+            shown: Rc<Cell<usize>>,
+        }
+        impl Render for Animation {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let (image, shown) = (self.image.clone(), self.shown.clone());
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        window.paint_image(bounds, bounds, Corners::default(), image.clone(), shown.get(), false).unwrap();
+                    },
+                )
+                .size_full()
+            }
+        }
+
+        let frames: smallvec::SmallVec<[image::Frame; 1]> = (0..20u8)
+            .map(|i| image::Frame::new(image::RgbaImage::from_pixel(130, 130, image::Rgba([i, 0, 0, 255]))))
+            .collect();
+        let image = Arc::new(RenderImage::new(frames));
+        let shown = Rc::new(Cell::new(0usize));
+        let window = cx.add_window({
+            let (image, shown) = (image.clone(), shown.clone());
+            move |_, _| Animation { image, shown }
+        });
+        let key = |image: &RenderImage, frame: usize| -> AtlasKey { RenderImageParams { image_id: image.id, frame_index: frame }.into() };
+        let alive = |cx: &mut TestAppContext, image: &RenderImage| -> Vec<usize> {
+            window.update(cx, |_, window, _| (0..image.frame_count()).filter(|f| window.sprite_atlas.contains(&key(image, *f))).collect()).unwrap()
+        };
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        };
+        // Twenty frames are played, one after another (and the first again): at every moment the atlas has the frame that is shown, and no other.
+        for frame in (0..20).chain(std::iter::once(0)) {
+            shown.set(frame);
+            draw(cx);
+            assert_eq!(alive(cx, &image), vec![frame], "only frame {frame} is in the atlas");
+        }
+        // A frame that is shown again and again keeps its place (nothing is taken out and put in each time).
+        for _ in 0..5 {
+            draw(cx);
+            assert_eq!(alive(cx, &image), vec![0]);
+        }
+    }
 }
 
 #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
