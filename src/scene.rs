@@ -1342,8 +1342,9 @@ impl From<SubpixelSprite> for Primitive {
 /// * kind 2: an opacity from the color. `params[0..3]` weights the red, green and blue, `params[3]` is added; the sum, kept between 0 and 1, multiplies the alpha (the
 ///   colors are left as they are, as the sprite's own opacity leaves them). A transparent color and an opacity are of this kind (K0119).
 /// * kind 1: a matrix. `params[0..9]` is a 3 x 3 matrix (rows), `params[9..12]` the offset, both on the color (red, green, blue in 0..1; the
-///   alpha is kept): out = M * rgb + offset * alpha (the picture's colors are premultiplied by its alpha, so the offset is too). Gray, a
-///   duotone, sepia, an inversion are all of this kind.
+///   alpha is kept): out = clamp(M * rgb + offset, 0, 1). The picture's colors are straight (not multiplied by its alpha: the pipelines of the three
+///   renderers blend with the source's alpha, and the wgpu shader multiplies where its target wants premultiplied colors), so the offset is not scaled by the alpha.
+///   Gray, a duotone, sepia, an inversion are all of this kind.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct ColorTransform {
     /// 0: none; 1: a matrix (see above); others are for later (e.g. a CMYK filter).
@@ -1402,13 +1403,13 @@ impl ColorTransform {
         let [r, g, b, a] = rgba;
         match self.kind {
             1 => {
-                // A matrix and an offset (the offset times the alpha), kept between 0 and the alpha.
+                // A matrix and an offset on the straight colors, kept between 0 and 1; the alpha is kept.
                 let out = [
-                    p[0] * r + p[1] * g + p[2] * b + p[9] * a,
-                    p[3] * r + p[4] * g + p[5] * b + p[10] * a,
-                    p[6] * r + p[7] * g + p[8] * b + p[11] * a,
+                    p[0] * r + p[1] * g + p[2] * b + p[9],
+                    p[3] * r + p[4] * g + p[5] * b + p[10],
+                    p[6] * r + p[7] * g + p[8] * b + p[11],
                 ];
-                [out[0].clamp(0.0, a), out[1].clamp(0.0, a), out[2].clamp(0.0, a), a]
+                [out[0].clamp(0.0, 1.0), out[1].clamp(0.0, 1.0), out[2].clamp(0.0, 1.0), a]
             }
             2 => {
                 // An opacity from the color: the alpha is multiplied, the colors are as they are.
