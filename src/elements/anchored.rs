@@ -1,10 +1,11 @@
+// Modified by ibis inc. (2026-11-30, K0133): an anchored element is kept inside the window's safe area (set_safe_insets).
 // Modified by ibis inc. (2026-10-26): include child offsets in viewport fitting.
 use smallvec::SmallVec;
 
 use crate::{
     Anchor, AnyElement, App, Axis, Bounds, Display, Edges, Element, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Point, Position, Size, Style,
-    Window, point, px,
+    Window, point, px, size,
 };
 
 /// The state that the anchored element element uses to track its children.
@@ -151,9 +152,13 @@ impl Element for Anchored {
         let child_offset = children_bounds.origin - bounds.origin;
         desired.origin += child_offset;
 
+        // Modified by ibis inc. (2026-11-30, ibisOffice K0133 item 7): what an anchored element may cover is the window less its safe area (left, top, right, bottom), which the application
+        // sets (`set_safe_insets`; an Android window is the whole screen, and the system's bars and gestures are in it).
+        let insets = SAFE_INSETS.with(|i| i.get());
+        let viewport = window.viewport_size();
         let limits = Bounds {
-            origin: Point::default(),
-            size: window.viewport_size(),
+            origin: point(px(insets[0]), px(insets[1])),
+            size: size((viewport.width - px(insets[0] + insets[2])).max(px(0.)), (viewport.height - px(insets[1] + insets[3])).max(px(0.))),
         };
 
         if self.fit_mode == AnchoredFitMode::SwitchAnchor {
@@ -240,6 +245,20 @@ impl IntoElement for Anchored {
     fn into_element(self) -> Self::Element {
         self
     }
+}
+
+thread_local! {
+    static SAFE_INSETS: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
+}
+
+/// Sets the safe area of the window (left, top, right, bottom, in pixels) that an anchored element is kept inside (modified by ibis inc., 2026-11-30, ibisOffice K0133 item 7).
+pub fn set_safe_insets(insets: [f32; 4]) {
+    SAFE_INSETS.with(|i| i.set(insets));
+}
+
+/// The safe area set by `set_safe_insets` (left, top, right, bottom, in pixels; modified by ibis inc., 2026-11-30, ibisOffice K0133 item 7).
+pub fn safe_insets() -> [f32; 4] {
+    SAFE_INSETS.with(|i| i.get())
 }
 
 /// Which algorithm to use when fitting the anchored element to be inside the window.
