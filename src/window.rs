@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-11-30, #323): `Window::paint_image` draws the grey box of a `RenderImage::new_placeholder` with its label.
 // Modified by ibis inc. for ibisOffice (2026-11-23): added `Window::read_back_offscreen`.
 // Modified by ibis inc. for ibisOffice (2026-11-08): added `Window::paint_offscreen` and `Window::paint_textured_quad`.
 // Modified by ibis inc. (2026-10-26): honor interceptor propagation stops before low-level key listeners.
@@ -5238,6 +5239,35 @@ impl Window {
         self.paint_image_transformed(bounds, image_bounds, corner_radii, data, frame_index, grayscale, 0.0, false, false)
     }
 
+    /// The grey box of a picture that did not fit the memory (`RenderImage::new_placeholder`) and its label at the middle, if the label fits in the box with 6 pixels of margin all round
+    /// (a box too small for it gets none: the text is never cut off at the box's edges). Added in ibisOffice's fork (#323).
+    fn paint_image_placeholder(&mut self, bounds: Bounds<Pixels>, label: SharedString) {
+        const MARGIN: f32 = 6.0;
+        const FONT_SIZE: f32 = 14.0;
+        self.paint_quad(crate::fill(bounds, crate::rgb(0xC8C8C8)));
+        let run = crate::TextRun {
+            len: label.len(),
+            font: crate::Font { family: SharedString::from(".SystemUIFont"), ..Default::default() },
+            color: crate::rgb(0x6E6E6E).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = self.text_system().shape_line(label, px(FONT_SIZE), &[run], None);
+        let line_height = shaped.ascent + shaped.descent;
+        let (box_w, box_h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if !(box_w.is_finite() && box_h.is_finite() && f32::from(shaped.width) + MARGIN * 2.0 <= box_w && f32::from(line_height) + MARGIN * 2.0 <= box_h) {
+            return;
+        }
+        let origin = point(bounds.origin.x + (bounds.size.width - shaped.width) / 2.0, bounds.origin.y + (bounds.size.height - line_height) / 2.0);
+        let color: Hsla = crate::rgb(0x6E6E6E).into();
+        for run in &shaped.runs {
+            for glyph in &run.glyphs {
+                let _ = self.paint_glyph(point(origin.x + glyph.position.x, origin.y + shaped.ascent), run.font_id, glyph.id, shaped.font_size, color);
+            }
+        }
+    }
+
     /// `paint_image` with the picture mirrored (`flip_h` left-right, `flip_v` top-bottom, done first) and then turned clockwise by
     /// `rotation` radians about the center of the visible region (the GPU does it; one texture serves every angle).
     /// Added in ibisOffice's fork (K0119). Rotation and flips are not recorded in the vector export yet.
@@ -5343,6 +5373,10 @@ impl Window {
             return Ok(());
         }
         if image_bounds.size.width <= Pixels::ZERO || image_bounds.size.height <= Pixels::ZERO {
+            return Ok(());
+        }
+        if let Some(label) = data.placeholder_label().cloned() {
+            self.paint_image_placeholder(visible_bounds, label);
             return Ok(());
         }
         let opacity = self.element_opacity();

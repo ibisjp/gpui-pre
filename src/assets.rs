@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-11-30, #323): `RenderImage::new_placeholder` (the grey box of a picture that did not fit the memory).
 use crate::{DevicePixels, Pixels, Result, SharedString, Size, size};
 use smallvec::SmallVec;
 
@@ -67,6 +68,8 @@ pub struct RenderImage {
     releasable: Option<Releasable>,
     /// The frame of an animation the sprite atlas has now (modified by ibis inc., ibisOffice K0120: only the frame that is shown takes a texture); `usize::MAX` for none.
     shown_frame: AtomicUsize,
+    /// Not a picture but the grey box of a picture that did not fit the memory (modified by ibis inc., ibisOffice #323): drawn as a grey box with this label in it.
+    placeholder_label: Option<SharedString>,
 }
 
 /// The pixels of an image that can be let go and read again (see [`RenderImage::new_releasable`]).
@@ -130,7 +133,22 @@ impl RenderImage {
             },
             releasable: None,
             shown_frame: AtomicUsize::new(usize::MAX),
+            placeholder_label: None,
         }
+    }
+
+    /// The grey box of a picture that did not fit the memory (modified by ibis inc., ibisOffice #323): `Window::paint_image` and its variants draw a grey rectangle over the
+    /// bounds and `label` at its middle, when the box is big enough for the label with its margins, in place of a picture. One pixel of grey stands for the texture.
+    pub fn new_placeholder(label: SharedString) -> Self {
+        let pixel = image::RgbaImage::from_raw(1, 1, vec![200, 200, 200, 255]).expect("one pixel");
+        let mut image = Self::new([Frame::new(pixel)]);
+        image.placeholder_label = Some(label);
+        image
+    }
+
+    /// The label, if this is the grey box of a picture that did not fit (`new_placeholder`).
+    pub fn placeholder_label(&self) -> Option<&SharedString> {
+        self.placeholder_label.as_ref()
     }
 
     /// Says that `frame` is the frame of this animation that is drawn now and returns the one that was before it, if any (modified by ibis inc., ibisOffice K0120): the caller
