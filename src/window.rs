@@ -5242,9 +5242,11 @@ impl Window {
     /// The grey box of a picture that did not fit the memory (`RenderImage::new_placeholder`) and its label at the middle, if the label fits in the box with 6 pixels of margin all round
     /// (a box too small for it gets none: the text is never cut off at the box's edges). Added in ibisOffice's fork (#323).
     fn paint_image_placeholder(&mut self, bounds: Bounds<Pixels>, label: SharedString) {
-        const MARGIN: f32 = 6.0;
         const FONT_SIZE: f32 = 14.0;
         self.paint_quad(crate::fill(bounds, crate::rgb(0xC8C8C8)));
+        if label.is_empty() {
+            return;
+        }
         let run = crate::TextRun {
             len: label.len(),
             font: crate::Font { family: SharedString::from(".SystemUIFont"), ..Default::default() },
@@ -5256,7 +5258,7 @@ impl Window {
         let shaped = self.text_system().shape_line(label, px(FONT_SIZE), &[run], None);
         let line_height = shaped.ascent + shaped.descent;
         let (box_w, box_h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        if !(box_w.is_finite() && box_h.is_finite() && f32::from(shaped.width) + MARGIN * 2.0 <= box_w && f32::from(line_height) + MARGIN * 2.0 <= box_h) {
+        if !placeholder_label_fits(box_w, box_h, f32::from(shaped.width), f32::from(line_height)) {
             return;
         }
         let origin = point(bounds.origin.x + (bounds.size.width - shaped.width) / 2.0, bounds.origin.y + (bounds.size.height - line_height) / 2.0);
@@ -10252,5 +10254,36 @@ mod inspector_tests {
             }
         })
         .expect("closed inspector has no bookkeeping and no style overrides");
+    }
+}
+
+/// The space round the label inside the grey box of a picture that did not fit, in pixels (`RenderImage::new_placeholder`; ibisOffice #323).
+const PLACEHOLDER_LABEL_MARGIN: f32 = 6.0;
+
+/// Whether the label (`text_width` x `line_height`) fits inside a box of `box_width` x `box_height` with the margin all round: a box too small for it gets no label, only the grey (the
+/// text is never cut off at the box's edges). Added in ibisOffice's fork (#323 E09).
+pub fn placeholder_label_fits(box_width: f32, box_height: f32, text_width: f32, line_height: f32) -> bool {
+    box_width.is_finite() && box_height.is_finite() && text_width + PLACEHOLDER_LABEL_MARGIN * 2.0 <= box_width && line_height + PLACEHOLDER_LABEL_MARGIN * 2.0 <= box_height
+}
+
+#[cfg(test)]
+mod placeholder_label_tests {
+    use super::placeholder_label_fits;
+
+    /// #323 E09: the label appears only where it fits with its margin, by the box's width and height (a text 70 wide and 17 high).
+    #[test]
+    fn the_label_is_left_out_of_a_box_it_would_be_cut_off_in() {
+        let fits = |w: f32, h: f32| placeholder_label_fits(w, h, 70.0, 17.0);
+        assert!(fits(300.0, 200.0));
+        assert!(fits(120.0, 40.0));
+        assert!(!fits(60.0, 20.0), "too narrow");
+        assert!(!fits(30.0, 12.0));
+        assert!(!fits(8.0, 8.0));
+        assert!(!fits(0.0, 0.0));
+        assert!(!fits(20.0, 300.0), "a tall narrow box: the width does not fit");
+        assert!(fits(82.0, 29.0));
+        assert!(!fits(81.9, 29.0));
+        assert!(!fits(82.0, 28.9));
+        assert!(!placeholder_label_fits(f32::NAN, 100.0, 70.0, 17.0));
     }
 }
