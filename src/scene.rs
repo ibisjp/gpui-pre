@@ -1347,16 +1347,17 @@ impl From<SubpixelSprite> for Primitive {
 ///   Gray, a duotone, sepia, an inversion are all of this kind.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct ColorTransform {
-    /// 0: none; 1: a matrix (see above); others are for later (e.g. a CMYK filter).
+    /// 0: none; 1: a matrix (see above); 2: an opacity from the color; 3: CMYK; 4: a color changed into another; 5: a matrix with an opacity from the source color (the first 12
+    /// coefficients are the matrix's, the last 4 the opacity's); others are for later. (Sixteen coefficients since kind 5, ibisOffice K0119: the sprite record is 4 words longer.)
     pub kind: u32,
     /// The coefficients of `kind`.
-    pub params: [f32; 12],
+    pub params: [f32; 16],
 }
 
 impl ColorTransform {
     /// A color matrix (rows) and an offset.
     pub fn matrix(m: [[f32; 3]; 3], offset: [f32; 3]) -> Self {
-        let mut params = [0.0; 12];
+        let mut params = [0.0; 16];
         for (r, row) in m.iter().enumerate() {
             params[r * 3..r * 3 + 3].copy_from_slice(row);
         }
@@ -1367,7 +1368,7 @@ impl ColorTransform {
     /// A color made transparent: the pixel's opacity falls the nearer its color is to `clear` (red, green, blue in 0..1), by the sum over the channels of
     /// `slope` times the way it is away from it, in the direction of the farther end of the channel (as the SVG filter this replaces: `slope` 85).
     pub fn transparent_color(clear: [f32; 3], slope: f32) -> Self {
-        let mut params = [0.0; 12];
+        let mut params = [0.0; 16];
         for c in 0..3 {
             // A channel at or above one half counts away from it downward, below it upward.
             let sign = if clear[c] >= 128.0 / 255.0 { -1.0 } else { 1.0 };
@@ -1379,7 +1380,7 @@ impl ColorTransform {
 
     /// Every pixel's opacity multiplied by `opacity` (0 to 1).
     pub fn opacity(opacity: f32) -> Self {
-        let mut params = [0.0; 12];
+        let mut params = [0.0; 16];
         params[3] = opacity;
         Self { kind: 2, params }
     }
@@ -1388,7 +1389,7 @@ impl ColorTransform {
     /// inks are kept to `ink_limit` in all (0 to 4, as a share: 3.0 is 300 %), and the colors are made again as the inks on `paper` (red, green, blue in 0..1) with a full
     /// black no darker than `black_level` (0 to 1). A formula, not a profile (kind 3 of the shaders).
     pub fn cmyk(black_generation: f32, ink_limit: f32, paper: [f32; 3], black_level: f32) -> Self {
-        let mut params = [0.0; 12];
+        let mut params = [0.0; 16];
         params[0] = black_generation;
         params[1] = ink_limit;
         params[2..5].copy_from_slice(&paper);
@@ -1396,11 +1397,21 @@ impl ColorTransform {
         Self { kind: 3, params }
     }
 
+    /// A matrix (as `matrix`) and, in the same pass, an opacity from the color the pixel had before the matrix (kind 5; ibisOffice K0119): the weighted sum `weights` of red, green and blue and
+    /// `constant`, kept between 0 and 1, multiplies the alpha. A color made transparent (`transparent_color`) or an opacity (`opacity`) together with the matrices of a picture's effects.
+    pub fn matrix_with_opacity(m: [[f32; 3]; 3], offset: [f32; 3], weights: [f32; 3], constant: f32) -> Self {
+        let mut t = Self::matrix(m, offset);
+        t.kind = 5;
+        t.params[12..15].copy_from_slice(&weights);
+        t.params[15] = constant;
+        t
+    }
+
     /// A color changed into another (kind 4; ibisOffice K0119, PowerPoint's "change color": `a:clrChange`): the nearer a pixel's color is to `from` (red, green, blue in 0..1), the more of
     /// `to` it takes. `mask` is the sum over the channels of how far the channel is from `from`'s, times `scale` (`255 / 4`: four levels away is as far as a channel counts), kept to 1; the
     /// pixel is `to` with its alpha times `1 - mask` laid under the pixel with its alpha times `mask` (the same as the SVG filter this replaces, so that the picture does not change).
     pub fn color_change(from: [f32; 3], to: [f32; 3], scale: f32) -> Self {
-        let mut params = [0.0; 12];
+        let mut params = [0.0; 16];
         params[0..3].copy_from_slice(&from);
         params[3..6].copy_from_slice(&to);
         params[6] = scale;
@@ -1441,6 +1452,15 @@ impl ColorTransform {
                 let lift = p[5].clamp(0.0, 1.0);
                 let out = |paper: f32, v: f32| lift + (1.0 - lift) * paper * ink(v);
                 [out(p[2], c), out(p[3], m), out(p[4], y), a]
+            }
+            5 => {
+                let out = [
+                    p[0] * r + p[1] * g + p[2] * b + p[9],
+                    p[3] * r + p[4] * g + p[5] * b + p[10],
+                    p[6] * r + p[7] * g + p[8] * b + p[11],
+                ];
+                let m = (p[12] * r + p[13] * g + p[14] * b + p[15]).clamp(0.0, 1.0);
+                [out[0].clamp(0.0, 1.0), out[1].clamp(0.0, 1.0), out[2].clamp(0.0, 1.0), a * m]
             }
             4 => {
                 let d = |c: f32, f: f32| ((c - f).abs() * p[6]).min(1.0);
@@ -1674,7 +1694,7 @@ pub struct PolychromeSprite {
     pub uv_height: f32,
     /// The kind of color transform put on the sample (`ColorTransform::kind`: 0 none) and its coefficients (K0119 stage 3).
     pub color_kind: u32,
-    pub color_params: [f32; 12],
+    pub color_params: [f32; 16],
     pub color_pad: u32,
     /// The outline a picture is cut to: where its points start in the shape table (`Scene::shape_table`) and how many there are; 0 points: none (K0119 B).
     pub shape_start: u32,

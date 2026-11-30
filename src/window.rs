@@ -5137,7 +5137,7 @@ impl Window {
                 uv_width: 1.0,
                 uv_height: 1.0,
                 color_kind: 0,
-                color_params: [0.0; 12],
+                color_params: [0.0; 16],
                 color_pad: 0,
                 shape_start: 0,
                 shape_count: 0,
