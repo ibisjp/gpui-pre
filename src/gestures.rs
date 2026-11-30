@@ -15,6 +15,8 @@ use std::mem;
 use std::time::Duration;
 
 use scheduler::Instant;
+
+use crate::scroll_motion::{FLING_CAP_TIME, FlingBoost};
 use smallvec::SmallVec;
 
 use crate::{
@@ -175,8 +177,9 @@ pub enum ScrollPhysics {
 impl ScrollPhysics {
     /// iOS scroll feel: `UIScrollView`'s normal deceleration rate.
     pub fn ios() -> Self {
+        // Modified by ibis inc. (2026-11-30, ibisOffice K0133 item 19): the rate that carries a short flick (1000 px/s) about a screen, the same on both systems.
         Self::Exponential {
-            decay_per_ms: 0.998,
+            decay_per_ms: crate::scroll_motion::DECELERATION_PER_MS,
         }
     }
 
@@ -187,10 +190,9 @@ impl ScrollPhysics {
     /// their logical space, should construct
     /// [`ScrollPhysics::FrictionSpline`] directly.
     pub fn android() -> Self {
-        Self::FrictionSpline {
-            friction: 0.015,
-            pixels_per_inch: 160.,
-        }
+        // Modified by ibis inc. (2026-11-30, ibisOffice K0133 item 19): one physics on both systems (the friction spline carried a flick far less than a screen at the nominal
+        // density and gave no ceiling): the spline stays here for whoever builds it with `FrictionSpline` directly.
+        Self::ios()
     }
 
     /// How long a fling released at `speed` pixels per second coasts before
@@ -215,6 +217,34 @@ impl ScrollPhysics {
                 let seconds = (deceleration / (friction_spline::deceleration_rate() - 1.)).exp();
                 Duration::from_secs_f64(seconds)
             }
+        }
+    }
+
+    /// `fling_duration` under a ceiling (K0133 item 19): faster than `ceiling` the speed falls to it within `FLING_CAP_TIME` first. Only the exponential model has the ceiling.
+    fn fling_duration_capped(self, speed: f32, ceiling: f32) -> Duration {
+        match self {
+            Self::Exponential { decay_per_ms } if speed > ceiling => {
+                let rest = self.fling_duration(ceiling);
+                let _ = decay_per_ms;
+                Duration::from_secs_f32(FLING_CAP_TIME) + rest
+            }
+            _ => self.fling_duration(speed),
+        }
+    }
+
+    /// `fling_distance` under a ceiling: the first `FLING_CAP_TIME` slows in a straight line from `speed` to `ceiling`, then the fling is one released at `ceiling`.
+    fn fling_distance_capped(self, speed: f32, ceiling: f32, elapsed: Duration) -> f32 {
+        match self {
+            Self::Exponential { .. } if speed > ceiling => {
+                let cap = FLING_CAP_TIME;
+                let t = elapsed.as_secs_f32();
+                if t <= cap {
+                    return speed * t + (ceiling - speed) * t * t / (2. * cap);
+                }
+                let first = speed * cap + (ceiling - speed) * cap / 2.;
+                first + self.fling_distance(ceiling, Duration::from_secs_f32(t - cap))
+            }
+            _ => self.fling_distance(speed, elapsed),
         }
     }
 
@@ -480,9 +510,9 @@ pub struct NullPlatformGestures;
 
 impl PlatformGestures for NullPlatformGestures {}
 
-/// Ceiling on recognized fling velocity, in pixels per second (matches
-/// Flutter's `kMaxFlingVelocity`).
-const MAX_FLING_VELOCITY: f32 = 8000.;
+/// Ceiling on recognized fling velocity, in pixels per second. Modified by ibis inc. (2026-11-30, ibisOffice K0133 item 19): it was 8000 (Flutter's `kMaxFlingVelocity`); a boosted fling
+/// (`FlingBoost`) is let go at more than twice `FLING_V_HIGH` (8000) to be slowed to it, so what is recognized is 12000.
+const MAX_FLING_VELOCITY: f32 = 12000.;
 
 /// Momentum below this speed, in pixels per second, is imperceptible. The
 /// exponential model, which never mathematically stops, treats reaching this
@@ -492,7 +522,9 @@ const MOMENTUM_STOP_VELOCITY: f32 = 10.;
 
 /// How far back the release-velocity estimate looks. Samples older than this
 /// reflect an earlier part of the gesture, not the speed at release.
-const VELOCITY_WINDOW: Duration = Duration::from_millis(100);
+/// (Modified by ibis inc., 2026-11-30, ibisOffice K0133 item 19: 50 ms, not 100: the speed at release, not the average of the last tenth of a second, which let a flick that slowed
+/// at its end go off as if it had not.)
+const VELOCITY_WINDOW: Duration = Duration::from_millis(50);
 
 /// A pause between samples longer than this means the finger stopped:
 /// anything before the pause describes an earlier motion, not the release
@@ -518,6 +550,8 @@ pub(crate) struct TouchGestureRecognizer {
     tuning: GestureTuning,
     state: TouchGestureState,
     momentum: Option<Momentum>,
+    /// The boost of the ceiling of a fling (K0133 item 19).
+    boost: FlingBoost,
     last_tap: Option<CompletedTap>,
 }
 
@@ -607,6 +641,8 @@ struct Momentum {
     axis: Axis,
     /// Release speed in pixels per second.
     speed: f32,
+    /// The ceiling of the fling (`FlingBoost`): faster than this the speed falls to it in `FLING_CAP_TIME`.
+    ceiling: f32,
     started_at: Instant,
     duration: Duration,
     /// Distance already emitted along `direction`, in pixels.
@@ -621,6 +657,7 @@ impl TouchGestureRecognizer {
             tuning,
             state: TouchGestureState::Idle,
             momentum: None,
+            boost: FlingBoost::default(),
             last_tap: None,
         }
     }
@@ -640,6 +677,14 @@ impl TouchGestureRecognizer {
         let mut recognized = SmallVec::new();
         match event.phase {
             TouchPhase::Started => {
+                // K0133 item 19: what the content was moving at when the finger caught it says whether the next fling may have the higher ceiling (`FlingBoost`).
+                let moving_speed = self.momentum.as_ref().map_or(0., |m| {
+                    let elapsed = now.duration_since(m.started_at);
+                    let before = self.tuning.scroll_physics.fling_distance_capped(m.speed, m.ceiling, elapsed);
+                    let after = self.tuning.scroll_physics.fling_distance_capped(m.speed, m.ceiling, elapsed + Duration::from_millis(1));
+                    (after - before) * 1000.
+                });
+                self.boost.touch_down(moving_speed);
                 let caught_fling = if let Some(momentum) = self.momentum.take() {
                     recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
                         momentum.position,
@@ -871,10 +916,11 @@ impl TouchGestureRecognizer {
                     if speed >= self.tuning.min_fling_velocity {
                         let direction = point(velocity.x / speed, velocity.y / speed);
                         let speed = speed.min(MAX_FLING_VELOCITY);
-                        let duration = self.tuning.scroll_physics.fling_duration(speed);
+                        let ceiling = self.boost.ceiling_for_release(speed);
+                        let duration = self.tuning.scroll_physics.fling_duration_capped(speed, ceiling);
                         if !duration.is_zero() {
                             let total_distance =
-                                self.tuning.scroll_physics.fling_distance(speed, duration);
+                                self.tuning.scroll_physics.fling_distance_capped(speed, ceiling, duration);
                             // Prediction may have left the content ahead of
                             // the raw release position. Emitting that
                             // correction here would visibly snap the content
@@ -896,6 +942,7 @@ impl TouchGestureRecognizer {
                                 direction,
                                 axis,
                                 speed,
+                                ceiling,
                                 started_at: now,
                                 duration,
                                 emitted_distance,
@@ -944,13 +991,15 @@ impl TouchGestureRecognizer {
                     let speed = (velocity.x.powi(2) + velocity.y.powi(2)).sqrt();
                     if speed >= self.tuning.min_fling_velocity {
                         let speed = speed.min(MAX_FLING_VELOCITY);
-                        let duration = self.tuning.scroll_physics.fling_duration(speed);
+                        let ceiling = self.boost.ceiling_for_release(speed);
+                        let duration = self.tuning.scroll_physics.fling_duration_capped(speed, ceiling);
                         if !duration.is_zero() {
                             self.momentum = Some(Momentum {
                                 position: origin,
                                 direction: point(velocity.x / speed.max(f32::EPSILON), velocity.y / speed.max(f32::EPSILON)),
                                 axis: dominant_axis(point(px(velocity.x), px(velocity.y))),
                                 speed,
+                                ceiling,
                                 started_at: now,
                                 duration,
                                 emitted_distance: 0.,
@@ -1178,7 +1227,7 @@ impl TouchGestureRecognizer {
         let distance = self
             .tuning
             .scroll_physics
-            .fling_distance(momentum.speed, elapsed);
+            .fling_distance_capped(momentum.speed, momentum.ceiling, elapsed);
         // Prediction overshoot can start momentum ahead of its curve. Hold
         // that position until the curve catches up instead of stepping back.
         let step = (distance - momentum.emitted_distance).max(0.);
@@ -1191,6 +1240,8 @@ impl TouchGestureRecognizer {
         let fingers = momentum.fingers;
         if elapsed >= momentum.duration {
             self.momentum = None;
+            // The content stopped: the boost is over (K0133 item 19).
+            self.boost.stopped();
             Some(RecognizedTouchGesture::Scroll(scroll_event(
                 position,
                 delta,
@@ -2455,7 +2506,7 @@ mod tests {
         let RecognizedTouchGesture::Scroll(ref ended_scroll) = ended[0] else { panic!("the end: {ended:?}") };
         assert_eq!((ended_scroll.touch_phase, ended_scroll.touch_fingers), (TouchPhase::Ended, 2));
         assert!(recognizer.has_momentum(), "lifted at speed: it coasts");
-        // After 100 ms a coast of 1 px/ms has gone 90.6 px (0.998 per ms), upward, as two fingers' events.
+        // After 100 ms a coast of 1 px/ms has gone about 92 px (0.9984 per ms), upward, as two fingers' events.
         let mut moved = 0.;
         let mut t = end;
         for _ in 0..7 {

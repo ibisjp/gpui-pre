@@ -19,8 +19,18 @@ use std::time::Duration;
 
 /// Apple's constant of the rubber band (`c` in the module docs).
 pub const RUBBER_BAND_COEFFICIENT: f32 = 0.55;
-/// `UIScrollView.DecelerationRate.normal`: the fraction of the speed that is left after each millisecond.
-pub const DECELERATION_PER_MS: f32 = 0.998;
+/// The fraction of the speed that is left after each millisecond (modified by ibis inc., 2026-11-30, ibisOffice K0133 item 19: `UIScrollView`'s normal rate is 0.998, which carries a flick
+/// of 1000 px/s 499 px; 0.9984 carries it 625 px, about a screen of a phone: the user's measure of a short flick, "a screen or so").
+pub const DECELERATION_PER_MS: f32 = 0.9984;
+/// The speed (pixels per second) a fling is let to have (K0133 item 19). A finger that lets go faster has the content slow down to it within [`FLING_CAP_TIME`], and from there it
+/// slows as any fling does. 4000 is half of the recognizer's own ceiling (8000): twice it is the highest a boosted fling reaches.
+pub const FLING_V_HIGH: f32 = 4000.;
+/// How long the content takes to slow from a faster release down to [`FLING_V_HIGH`] (seconds): quick, so that the hand is not outrun.
+pub const FLING_CAP_TIME: f32 = 0.2;
+/// A fling that begins while the content moves at this fraction of [`FLING_V_HIGH`] or faster, and is faster than [`FLING_V_HIGH`] itself, is let the faster ceiling (`FlingBoost`).
+pub const FLING_BOOST_RATIO: f32 = 0.8;
+/// The factor of the ceiling a boosted fling has.
+pub const FLING_BOOST_FACTOR: f32 = 2.0;
 /// The return spring's angular frequency (radians per second): `2π / 0.5` (SwiftUI's `Spring.smooth`, critically damped).
 pub const SPRING_OMEGA: f32 = std::f32::consts::TAU / 0.5;
 /// Below this speed (pixels per second) a coast has stopped (the same as the touch recognizer's `MOMENTUM_STOP_VELOCITY`).
@@ -53,8 +63,8 @@ enum Phase {
     Idle,
     /// A finger holds it: `virtual_offset` is where the content would be if it did not resist (it may be past an end).
     Dragging { virtual_offset: f32 },
-    /// Coasting from `from` at `speed` (pixels per second), `elapsed` seconds ago.
-    Coasting { from: f32, speed: f32, elapsed: f32 },
+    /// Coasting from `from` at `speed` (pixels per second) under `ceiling`, `elapsed` seconds ago.
+    Coasting { from: f32, speed: f32, ceiling: f32, elapsed: f32 },
     /// Returning to the end `edge` from `over` (signed: positive past the far end) with `speed` (pixels per second, the same sign
     /// convention), `elapsed` seconds ago.
     Returning { edge: f32, over: f32, speed: f32, elapsed: f32 },
@@ -155,6 +165,22 @@ impl ScrollMotion {
     /// The finger lifted at `speed` (pixels per second, the change of the offset per second). Past an end the content springs back with
     /// that speed; inside, it coasts and slows by [`DECELERATION_PER_MS`].
     pub fn release(&mut self, speed: f32) {
+        self.release_capped(speed, FLING_V_HIGH);
+    }
+
+    /// The speed of the content now when it coasts (pixels per second, unsigned), else 0: what a finger that catches it finds it moving at.
+    pub fn coasting_speed(&self) -> f32 {
+        match self.phase {
+            Phase::Coasting { from, speed, ceiling, elapsed } => {
+                let _ = from;
+                capped_coast_at(0., speed, ceiling, elapsed).1.abs()
+            }
+            _ => 0.,
+        }
+    }
+
+    /// `release` with the ceiling of the fling (`FlingBoost::ceiling_for_release`).
+    pub fn release_capped(&mut self, speed: f32, ceiling: f32) {
         if !matches!(self.phase, Phase::Dragging { .. }) {
             return;
         }
@@ -163,7 +189,7 @@ impl ScrollMotion {
             let edge = if stretch < 0. { 0. } else { self.max };
             self.phase = Phase::Returning { edge, over: stretch, speed, elapsed: 0. };
         } else if speed.abs() > STOP_SPEED {
-            self.phase = Phase::Coasting { from: self.offset, speed, elapsed: 0. };
+            self.phase = Phase::Coasting { from: self.offset, speed, ceiling, elapsed: 0. };
         } else {
             self.phase = Phase::Idle;
         }
@@ -174,14 +200,14 @@ impl ScrollMotion {
         let dt = dt.as_secs_f32();
         match self.phase {
             Phase::Idle | Phase::Dragging { .. } => {}
-            Phase::Coasting { from, speed, elapsed } => {
+            Phase::Coasting { from, speed, ceiling, elapsed } => {
                 let elapsed = elapsed + dt;
-                let (position, now_speed) = coast_at(from, speed, elapsed);
+                let (position, now_speed) = capped_coast_at(from, speed, ceiling, elapsed);
                 if position < 0. || position > self.max {
                     // It reached an end: the spring takes it with the speed it had there.
                     let edge = if position < 0. { 0. } else { self.max };
-                    let reached = coast_reaching(from, speed, edge, elapsed);
-                    let (_, edge_speed) = coast_at(from, speed, reached);
+                    let reached = coast_reaching(from, speed, ceiling, edge, elapsed);
+                    let (_, edge_speed) = capped_coast_at(from, speed, ceiling, reached);
                     self.phase = Phase::Returning { edge, over: 0., speed: edge_speed, elapsed: 0. };
                     return self.tick_returning(elapsed - reached);
                 }
@@ -190,7 +216,7 @@ impl ScrollMotion {
                     self.phase = Phase::Idle;
                 } else {
                     self.offset = position;
-                    self.phase = Phase::Coasting { from, speed, elapsed };
+                    self.phase = Phase::Coasting { from, speed, ceiling, elapsed };
                 }
             }
             Phase::Returning { .. } => {
@@ -215,6 +241,68 @@ impl ScrollMotion {
     }
 }
 
+/// The state of the boost of the ceiling of a fling (K0133 item 19): the content that is still moving at [`FLING_BOOST_RATIO`] of [`FLING_V_HIGH`] or more when a finger comes down,
+/// and is then let go faster than [`FLING_V_HIGH`], is let [`FLING_BOOST_FACTOR`] times the ceiling. It lasts while the content is scrolling and goes when it stops (a finger that
+/// catches it stops it: the boost is read at the moment of the catch, for that touch). One for each thing that scrolls by a finger.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FlingBoost {
+    /// The touch now down caught content that was fast enough.
+    armed: bool,
+    /// The ceiling is the boosted one (a fling that was let go with it has not stopped yet).
+    boosted: bool,
+}
+
+impl FlingBoost {
+    /// A finger came down on content that moves at `moving_speed` (pixels per second; 0 if it was still). It stops it: the boost it had is over, and a new one is armed if it was fast.
+    pub fn touch_down(&mut self, moving_speed: f32) {
+        self.armed = moving_speed.abs() >= FLING_BOOST_RATIO * FLING_V_HIGH;
+        self.boosted = false;
+    }
+
+    /// The finger is let go at `speed`: the ceiling this fling has.
+    pub fn ceiling_for_release(&mut self, speed: f32) -> f32 {
+        let boost = (self.armed || self.boosted) && speed.abs() > FLING_V_HIGH;
+        self.armed = false;
+        self.boosted = boost;
+        if boost { FLING_V_HIGH * FLING_BOOST_FACTOR } else { FLING_V_HIGH }
+    }
+
+    /// The content stopped: the boost is over.
+    pub fn stopped(&mut self) {
+        self.armed = false;
+        self.boosted = false;
+    }
+}
+
+/// Where a fling is after `t` seconds, from `from`, let go at `speed` (pixels per second, signed) under the ceiling `ceiling`, and its speed then. Faster than the ceiling, the speed falls
+/// to it in a straight line in [`FLING_CAP_TIME`]; from there (or from the start, when not faster) it slows by [`DECELERATION_PER_MS`].
+pub fn capped_coast_at(from: f32, speed: f32, ceiling: f32, t: f32) -> (f32, f32) {
+    let sign = if speed < 0. { -1. } else { 1. };
+    let v0 = speed.abs();
+    if v0 <= ceiling {
+        return coast_at(from, speed, t);
+    }
+    let cap = FLING_CAP_TIME;
+    if t <= cap {
+        let v = v0 + (ceiling - v0) * t / cap;
+        let distance = v0 * t + (ceiling - v0) * t * t / (2. * cap);
+        return (from + sign * distance, sign * v);
+    }
+    let first = v0 * cap + (ceiling - v0) * cap / 2.;
+    let (rest, v) = coast_at(0., ceiling, t - cap);
+    (from + sign * (first + rest), sign * v.abs())
+}
+
+/// The time (seconds) a fling let go at `speed` under `ceiling` stops: its speed is under [`STOP_SPEED`].
+pub fn capped_coast_duration(speed: f32, ceiling: f32) -> f32 {
+    let v0 = speed.abs();
+    let (start_speed, lead) = if v0 > ceiling { (ceiling, FLING_CAP_TIME) } else { (v0, 0.) };
+    if start_speed <= STOP_SPEED {
+        return lead;
+    }
+    lead + (STOP_SPEED / start_speed).ln() / decay_ln_per_second()
+}
+
 /// `ln` of the fraction of the speed left after one second: `0.998` per millisecond is `0.998¹⁰⁰⁰` per second.
 fn decay_ln_per_second() -> f32 {
     DECELERATION_PER_MS.ln() * 1000.
@@ -228,11 +316,11 @@ fn coast_at(from: f32, speed: f32, t: f32) -> (f32, f32) {
 }
 
 /// The time (seconds, within `0..=within`) a coast reaches `edge`: the distance is monotonic in time, so bisection finds it.
-fn coast_reaching(from: f32, speed: f32, edge: f32, within: f32) -> f32 {
+fn coast_reaching(from: f32, speed: f32, ceiling: f32, edge: f32, within: f32) -> f32 {
     let (mut low, mut high) = (0., within);
     for _ in 0..40 {
         let middle = (low + high) / 2.;
-        let (position, _) = coast_at(from, speed, middle);
+        let (position, _) = capped_coast_at(from, speed, ceiling, middle);
         let past = if speed > 0. { position >= edge } else { position <= edge };
         if past {
             high = middle;
@@ -280,17 +368,116 @@ mod tests {
     }
 
     #[test]
-    fn coast_slows_by_998_per_millisecond() {
-        // After 1 ms the speed is 0.998 of it; the distance in the first second is v₀·(1 − 0.998¹⁰⁰⁰)/(−ln 0.998¹⁰⁰⁰).
+    fn coast_slows_by_the_rate_per_millisecond() {
+        // After 1 ms the speed is DECELERATION_PER_MS of it; the distance in the first second is v₀·(r¹⁰⁰⁰ − 1)/ln r¹⁰⁰⁰.
         let (_, speed) = coast_at(0., 1000., 0.001);
-        assert!((speed - 998.).abs() < 0.01, "{speed}");
+        assert!((speed - 1000. * DECELERATION_PER_MS).abs() < 0.01, "{speed}");
         let (position, _) = coast_at(0., 1000., 1.);
-        let k = 0.998f32.ln() * 1000.;
+        let k = DECELERATION_PER_MS.ln() * 1000.;
         let expected = 1000. * ((k).exp() - 1.) / k;
         assert!((position - expected).abs() < 0.01);
-        // The total distance of a fling is v₀ / (−ln 0.998 per ms · 1000) = v₀ / 2.002 for v₀ = 1000: 499.5 px.
+        // The total distance of a fling is v₀ / (−ln r per ms · 1000) = 624.5 px for v₀ = 1000 (K0133 item 19: a short flick carries about a screen of a phone).
         let (far, _) = coast_at(0., 1000., 60.);
-        assert!((far - 499.5).abs() < 0.5, "{far}");
+        assert!((far - 1000. / -k).abs() < 0.5 && (far - 624.5).abs() < 1.0, "{far}");
+    }
+
+    #[test]
+    fn a_short_flick_carries_about_a_screen() {
+        // T-19-06: 1000 px/s, a body of 600 to 800 pt: 0.8 H to 1.2 H.
+        let (far, _) = coast_at(0., 1000., 60.);
+        for height in [600., 626., 700., 800.] {
+            assert!(far >= 0.8 * height - 1. && far <= 1.2 * height + 1., "{far} for a body of {height}");
+        }
+    }
+
+    #[test]
+    fn a_fling_over_the_ceiling_falls_to_it_in_the_cap_time_and_then_slows_as_any_does() {
+        // T-19-09: let go at 12000 (or 6000) under V_HIGH: the speed falls in a straight line and never rises, reaching V_HIGH at FLING_CAP_TIME.
+        for release in [12000., 8000., 6000.] {
+            let mut last = f32::MAX;
+            for step in 0..=20 {
+                let t = step as f32 * FLING_CAP_TIME / 20.;
+                let (_, v) = capped_coast_at(0., release, FLING_V_HIGH, t);
+                assert!(v <= last + 0.01, "the speed does not rise: {last} -> {v} at {t}");
+                last = v;
+            }
+            let (_, at_cap) = capped_coast_at(0., release, FLING_V_HIGH, FLING_CAP_TIME);
+            assert!((at_cap - FLING_V_HIGH).abs() <= 0.05 * FLING_V_HIGH, "{release}: {at_cap} at the cap time");
+            let (_, soon) = capped_coast_at(0., release, FLING_V_HIGH, FLING_CAP_TIME + 0.1);
+            assert!(soon < at_cap && soon > 0.5 * at_cap, "then it slows as a fling at V_HIGH does ({soon})");
+            // The distance is continuous and grows.
+            let (a, _) = capped_coast_at(0., release, FLING_V_HIGH, FLING_CAP_TIME - 0.001);
+            let (b, _) = capped_coast_at(0., release, FLING_V_HIGH, FLING_CAP_TIME + 0.001);
+            assert!(b > a && b - a < 0.01 * FLING_V_HIGH, "{a} -> {b}");
+        }
+        // T-19-10: not over the ceiling: the plain coast.
+        for release in [0.99 * FLING_V_HIGH, 0.5 * FLING_V_HIGH, 1000.] {
+            for t in [0.05, 0.2, 1.0] {
+                assert_eq!(capped_coast_at(0., release, FLING_V_HIGH, t), coast_at(0., release, t), "{release} at {t}");
+            }
+        }
+        // The other way (a fling upward) is the mirror.
+        let (up, v) = capped_coast_at(0., -12000., FLING_V_HIGH, 0.1);
+        let (down, w) = capped_coast_at(0., 12000., FLING_V_HIGH, 0.1);
+        assert!(up == -down && v == -w);
+    }
+
+    #[test]
+    fn the_boost_is_armed_by_a_catch_at_eighty_percent_and_lasts_until_the_content_stops() {
+        let mut boost = FlingBoost::default();
+        // T-19-11b: caught at 0.79 V_HIGH: no boost; at 0.80 V_HIGH: boost.
+        boost.touch_down(0.79 * FLING_V_HIGH);
+        assert_eq!(boost.ceiling_for_release(12000.), FLING_V_HIGH);
+        boost.touch_down(FLING_BOOST_RATIO * FLING_V_HIGH);
+        assert_eq!(boost.ceiling_for_release(12000.), FLING_V_HIGH * FLING_BOOST_FACTOR);
+        // T-19-11c: a boost is for a fling over V_HIGH only; one that is not does not use it up... and a third fling is not four times.
+        boost.touch_down(FLING_V_HIGH);
+        assert_eq!(boost.ceiling_for_release(FLING_V_HIGH * 0.9), FLING_V_HIGH, "not over V_HIGH: no boost");
+        boost.touch_down(FLING_V_HIGH);
+        assert_eq!(boost.ceiling_for_release(15000.), FLING_V_HIGH * FLING_BOOST_FACTOR);
+        boost.touch_down(FLING_V_HIGH * 1.5);
+        assert_eq!(boost.ceiling_for_release(15000.), FLING_V_HIGH * FLING_BOOST_FACTOR, "T-19-11c: again, 2x and not 4x");
+        // T-19-11d/e: stopped (by the content or by a finger that catches it slow): gone.
+        boost.stopped();
+        boost.touch_down(0.);
+        assert_eq!(boost.ceiling_for_release(12000.), FLING_V_HIGH);
+        boost.touch_down(FLING_V_HIGH);
+        boost.touch_down(0.5 * FLING_V_HIGH);
+        assert_eq!(boost.ceiling_for_release(12000.), FLING_V_HIGH, "T-19-11e: a finger that caught it slow stopped it");
+    }
+
+    #[test]
+    fn the_ceiling_is_in_the_design_range() {
+        // T-19: 2000 <= V_HIGH <= 8000, and a boost stays under the recognizer's own ceiling (8000).
+        assert!((2000.0..=8000.0).contains(&FLING_V_HIGH));
+        assert!(FLING_V_HIGH * FLING_BOOST_FACTOR <= 8000.0);
+    }
+
+    #[test]
+    fn a_motion_let_go_fast_is_held_to_the_ceiling_and_stops() {
+        let mut motion = ScrollMotion::new(0., 1_000_000., D);
+        motion.drag(10.);
+        motion.release_capped(12000., FLING_V_HIGH);
+        let mut last = 0.;
+        let mut t = 0.0;
+        while motion.tick(Duration::from_millis(16)) && t < 30. {
+            t += 0.016;
+            assert!(motion.offset() >= last);
+            last = motion.offset();
+        }
+        assert!(!motion.is_moving() && last > 10.);
+        // Faster than 8000 px/s does not carry further than the ceiling's fling: 12000 and 6000 have the same ceiling, so differ only in the first moments.
+        let mut a = ScrollMotion::new(0., 1_000_000., D);
+        a.drag(10.);
+        a.release_capped(12000., FLING_V_HIGH);
+        let mut b = ScrollMotion::new(0., 1_000_000., D);
+        b.drag(10.);
+        b.release_capped(6000., FLING_V_HIGH);
+        for _ in 0..300 {
+            a.tick(Duration::from_millis(16));
+            b.tick(Duration::from_millis(16));
+        }
+        assert!((a.offset() - b.offset()).abs() < 0.2 * a.offset(), "{} {}", a.offset(), b.offset());
     }
 
     #[test]
@@ -303,8 +490,9 @@ mod tests {
             ticks += 1;
             assert!(ticks < 2000, "it stops");
         }
-        // It stops when the speed is down to STOP_SPEED (10 px/s), which leaves 10 / 2.002 = 5 px of the 499.5 px unspent.
-        assert!((motion.offset() - (10. + 499.5 - STOP_SPEED / 2.002)).abs() < 1., "{}", motion.offset());
+        // It stops when the speed is down to STOP_SPEED (10 px/s), which leaves 10 / k px of the 624.5 px unspent.
+        let k = -DECELERATION_PER_MS.ln() * 1000.;
+        assert!((motion.offset() - (10. + 1000. / k - STOP_SPEED / k)).abs() < 1., "{}", motion.offset());
     }
 
     #[test]
