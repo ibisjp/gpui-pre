@@ -1560,8 +1560,9 @@ fn build_shape(outline: &ShapeOutline) -> Vec<[f32; 4]> {
                     indices.push([k as f32, 0.0, 0.0, 0.0]);
                 }
             }
-            // The middle of the cell's left side is inside when a ray to the left crosses an odd number of edges.
-            let (cx, cy) = (rect[0], (rect[1] + rect[3]) / 2.0);
+            // The middle of the cell is inside when a ray to the left crosses an odd number of edges (the place the renderers count the crossings of the way to a pixel from; the middle of the cell's left side
+            // was on the edge of a rectangle's first column, where which way the edge runs decided: modified by ibis inc., ibisOffice softedge).
+            let (cx, cy) = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
             let mut odd = false;
             for &k in &edges {
                 let (a, b) = (points[k], points[k + 1]);
