@@ -1,4 +1,5 @@
 // Modified by ibis inc. for ibisOffice (2026-09-28): rendered SVGs get `bleed_into_transparent`.
+// Modified by ibis inc. for ibisOffice (2026-12-02): `ParsedSvg::size` (the SVG's own size, for a picture rasterized at the size it is shown at: ibisOffice #323).
 use crate::{
     AssetSource, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
     swap_rgba_pa_to_bgra,
@@ -102,6 +103,16 @@ pub struct SvgRenderer {
 /// to paths, so callers that need to rasterize the same SVG at multiple
 /// scales should retain this value to avoid re-paying the parse cost.
 pub struct ParsedSvg(usvg::Tree);
+
+impl ParsedSvg {
+    /// The SVG's own size in its units (its `width` and `height`, or its view box): what `SvgSize::ScaleFactor(1.0)` rasterizes to, before the smoothing factor.
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6.
+    pub fn size(&self) -> (f32, f32) {
+        let size = self.0.size();
+        (size.width(), size.height())
+    }
+}
 
 /// The size in which to rasterize the SVG.
 #[derive(Clone, Copy)]
