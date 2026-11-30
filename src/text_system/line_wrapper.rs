@@ -73,8 +73,9 @@ impl LineWrapper {
                         } else {
                             // CJK may not be space separated, e.g.: `Hello world你好世界`; but a line does not start with a mark that
                             // closes (、。」…) nor end with one that opens (「（…), the kinsoku (JIS X 4051; UAX #14 CL, EX, IS, NS and OP)
+                            // A mark that goes with the character before it (a Thai vowel or tone mark, a joiner, a variation selector) is not a place to break either: the line would start with the mark
                             // (modified by ibis inc.)
-                            if c != ' ' && first_non_whitespace_ix.is_some() && !Self::not_at_line_start(c) && !Self::not_at_line_end(prev_c) {
+                            if c != ' ' && first_non_whitespace_ix.is_some() && !Self::not_at_line_start(c) && !Self::not_at_line_end(prev_c) && !Self::continues_cluster(c) {
                                 last_candidate_ix = ix;
                                 last_candidate_width = width;
                             }
@@ -470,6 +471,24 @@ impl LineWrapper {
         matches!(c, '‘' | '“' | '（' | '〔' | '［' | '｛' | '〈' | '《' | '「' | '『' | '【' | '〘' | '〖' | '〝' | '｟' | '｢')
     }
 
+    /// Whether `c` goes with the character before it, in one glyph or one syllable (UAX #29 Extend and SpacingMark of the scripts a UI is written in): the combining marks, the vowel signs and
+    /// tone marks of the Indic scripts, Thai, Lao, Tibetan, Myanmar and Khmer, the joiners, the variation selectors (modified by ibis inc.).
+    pub(crate) fn continues_cluster(c: char) -> bool {
+        matches!(c as u32,
+            0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5 | 0x05C7
+            | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E4 | 0x06E7..=0x06E8 | 0x06EA..=0x06ED
+            | 0x0900..=0x0903 | 0x093A..=0x094F | 0x0951..=0x0957 | 0x0962..=0x0963
+            | 0x0981..=0x0983 | 0x09BC | 0x09BE..=0x09CD | 0x09D7 | 0x09E2..=0x09E3
+            | 0x0A01..=0x0A03 | 0x0A3C..=0x0A51 | 0x0A70..=0x0A71 | 0x0A81..=0x0A83 | 0x0ABC | 0x0ABE..=0x0ACD
+            | 0x0B01..=0x0B03 | 0x0B3C | 0x0B3E..=0x0B57 | 0x0B82 | 0x0BBE..=0x0BCD | 0x0BD7
+            | 0x0C00..=0x0C04 | 0x0C3C | 0x0C3E..=0x0C56 | 0x0C81..=0x0C83 | 0x0CBC | 0x0CBE..=0x0CD6
+            | 0x0D00..=0x0D03 | 0x0D3B..=0x0D3C | 0x0D3E..=0x0D4E | 0x0D57 | 0x0D81..=0x0D83 | 0x0DCA..=0x0DDF
+            | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x0EB1 | 0x0EB4..=0x0EBC | 0x0EC8..=0x0ECE
+            | 0x0F18..=0x0F19 | 0x0F35 | 0x0F37 | 0x0F39 | 0x0F3E..=0x0F3F | 0x0F71..=0x0F84
+            | 0x102B..=0x103E | 0x1056..=0x1059 | 0x17B4..=0x17D3 | 0x1160..=0x11FF
+            | 0x180B..=0x180D | 0x200C..=0x200D | 0x20D0..=0x20FF | 0x3099..=0x309A | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F)
+    }
+
     /// Any character in this list should be treated as a word character,
     /// meaning it can be part of a word that should not be wrapped.
     pub(crate) fn is_word_char(c: char) -> bool {
@@ -495,6 +514,11 @@ impl LineWrapper {
 
         // Bengali (https://en.wikipedia.org/wiki/Bengali_(Unicode_block))
         matches!(c, '\u{0980}'..='\u{09FF}') ||
+
+        // The other scripts whose words are separated by spaces (UAX #14 AL): Greek, Armenian, Hebrew, Arabic, Devanagari and the Indic scripts from Gurmukhi to Malayalam, Georgian, Ethiopic. Their
+        // words are not broken inside by a line that is full (modified by ibis inc.).
+        matches!(c, '\u{0370}'..='\u{03FF}' | '\u{0530}'..='\u{058F}' | '\u{0590}'..='\u{05FF}' | '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}'
+            | '\u{0900}'..='\u{097F}' | '\u{0A00}'..='\u{0D7F}' | '\u{10A0}'..='\u{10FF}' | '\u{1200}'..='\u{139F}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}') ||
 
         // Some other known special characters that should be treated as word characters,
         // e.g. `a-b`, `var_name`, `I'm`/`won’t`, '@mention`, `#hashtag`, `100%`, `3.1415`,
