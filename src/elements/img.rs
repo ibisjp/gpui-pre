@@ -194,7 +194,12 @@ pub struct Img {
     source: ImageSource,
     style: ImageStyle,
     image_cache: Option<AnyImageCache>,
+    paint_filter: Option<PaintFilter>,
 }
+
+/// What is done with the picture of an image element when it is painted: it is given the picture and the part of the element that is in the window's content mask, and
+/// answers the picture to paint in its place (modified by ibis inc., ibisOffice #323).
+pub type PaintFilter = Arc<dyn Fn(Arc<RenderImage>, Bounds<Pixels>) -> Arc<RenderImage>>;
 
 /// Create a new image element.
 #[track_caller]
@@ -204,10 +209,19 @@ pub fn img(source: impl Into<ImageSource>) -> Img {
         source: source.into(),
         style: ImageStyle::default(),
         image_cache: None,
+        paint_filter: None,
     }
 }
 
 impl Img {
+    /// The picture is not painted at all when none of the element is in the window's content mask (it is off the screen, or cut off by what scrolls it), and otherwise `filter`
+    /// says what is painted: it is given the picture and the part of the element in view. It is called as the element is painted, not as it is laid out (modified by ibis inc.,
+    /// ibisOffice #323: the pictures of a worksheet are made all at once, and only the ones in view are the frame's).
+    pub fn filter_at_paint(mut self, filter: impl Fn(Arc<RenderImage>, Bounds<Pixels>) -> Arc<RenderImage> + 'static) -> Self {
+        self.paint_filter = Some(Arc::new(filter));
+        self
+    }
+
     /// A list of all format extensions currently supported by this img element
     pub fn extensions() -> &'static [&'static str] {
         // This is the list in [image::ImageFormat::from_extension] + `svg`
@@ -487,6 +501,16 @@ impl Element for Img {
                     if data.frame_count() == 0 {
                         return;
                     }
+                    let data = match &self.paint_filter {
+                        Some(filter) => {
+                            let seen = bounds.intersect(&window.content_mask().bounds);
+                            if seen.size.width <= Pixels::ZERO || seen.size.height <= Pixels::ZERO {
+                                return;
+                            }
+                            filter(data, seen)
+                        }
+                        None => data,
+                    };
                     let new_bounds = self
                         .style
                         .object_fit
