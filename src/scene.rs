@@ -1396,6 +1396,17 @@ impl ColorTransform {
         Self { kind: 3, params }
     }
 
+    /// A color changed into another (kind 4; ibisOffice K0119, PowerPoint's "change color": `a:clrChange`): the nearer a pixel's color is to `from` (red, green, blue in 0..1), the more of
+    /// `to` it takes. `mask` is the sum over the channels of how far the channel is from `from`'s, times `scale` (`255 / 4`: four levels away is as far as a channel counts), kept to 1; the
+    /// pixel is `to` with its alpha times `1 - mask` laid under the pixel with its alpha times `mask` (the same as the SVG filter this replaces, so that the picture does not change).
+    pub fn color_change(from: [f32; 3], to: [f32; 3], scale: f32) -> Self {
+        let mut params = [0.0; 12];
+        params[0..3].copy_from_slice(&from);
+        params[3..6].copy_from_slice(&to);
+        params[6] = scale;
+        Self { kind: 4, params }
+    }
+
     /// The transformed color of one pixel (red, green, blue, alpha in 0..1, the colors not multiplied by the alpha): the reference of the shaders' `apply_color_transform`
     /// (the shaders and this give the same within 1/255), used where the pixels are made on the CPU (the PDF export).
     pub fn apply_unit(&self, rgba: [f32; 4]) -> [f32; 4] {
@@ -1430,6 +1441,17 @@ impl ColorTransform {
                 let lift = p[5].clamp(0.0, 1.0);
                 let out = |paper: f32, v: f32| lift + (1.0 - lift) * paper * ink(v);
                 [out(p[2], c), out(p[3], m), out(p[4], y), a]
+            }
+            4 => {
+                let d = |c: f32, f: f32| ((c - f).abs() * p[6]).min(1.0);
+                let m = (d(r, p[0]) + d(g, p[1]) + d(b, p[2])).min(1.0);
+                let (swap_a, keep_a) = (a * (1.0 - m), a * m);
+                let out_a = swap_a + keep_a * (1.0 - swap_a);
+                if out_a <= 0.0 {
+                    return [0.0, 0.0, 0.0, 0.0];
+                }
+                let mix = |to: f32, c: f32| (to * swap_a + c * keep_a * (1.0 - swap_a)) / out_a;
+                [mix(p[3], r).clamp(0.0, 1.0), mix(p[4], g).clamp(0.0, 1.0), mix(p[5], b).clamp(0.0, 1.0), out_a]
             }
             _ => rgba,
         }
