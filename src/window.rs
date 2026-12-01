@@ -806,6 +806,10 @@ impl HitboxId {
     }
 
     fn hit_test(self, window: &Window) -> bool {
+        // (Hover only: what routes a scroll or a click, `should_handle_scroll` and the event dispatch, still knows where the finger was.)
+        if window.pointer_away {
+            return false;
+        }
         let hit_test = &window.mouse_hit_test;
         for id in hit_test.ids.iter().take(hit_test.hover_hitbox_count) {
             if self == *id {
@@ -1224,6 +1228,10 @@ pub struct Window {
     default_prevented: bool,
     mouse_position: Point<Pixels>,
     mouse_hit_test: HitTest,
+    /// Modified by ibis inc. (ibisOffice batch 2 item 4): the last finger has gone: the pointer the platform keeps where the finger last touched is no pointer, so nothing is hovered until a real
+    /// mouse move or press (`dispatch_event`) makes it one again. A tap is dispatched as a mouse down and up at the finger's place, and without this what came under that place later (a menu's
+    /// scroll rows) was told it was hovered, and a tapped button kept its hover colour.
+    pointer_away: bool,
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
@@ -2104,6 +2112,7 @@ impl Window {
             default_prevented: true,
             mouse_position,
             mouse_hit_test: HitTest::default(),
+            pointer_away: false,
             modifiers,
             capslock,
             scale_factor,
@@ -6231,11 +6240,13 @@ impl Window {
             // Track the mouse position with our own state, since accessing the platform
             // API for the mouse position can only occur on the main thread.
             PlatformInput::MouseMove(mouse_move) => {
+                self.set_pointer_back();
                 self.mouse_position = mouse_move.position;
                 self.modifiers = mouse_move.modifiers;
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
+                self.set_pointer_back();
                 self.mouse_position = mouse_down.position;
                 self.modifiers = mouse_down.modifiers;
                 PlatformInput::MouseDown(mouse_down)
@@ -6434,6 +6445,11 @@ impl Window {
             self.touch_session = Some(event.id);
             self.dispatch_touch_session(crate::TouchPhase::Started, event.position, cx);
         }
+        // The finger that lifts is the last of the session: from here on nothing is hovered (`pointer_away`), also in the frame that the tap it ends draws (the tap's own events are dispatched with the
+        // pointer where the finger was: `dispatch_recognized_touch_gesture`).
+        if matches!(event.phase, crate::TouchPhase::Ended | crate::TouchPhase::Cancelled) && self.touch_session == Some(event.id) {
+            self.pointer_away = true;
+        }
         self.dispatch_touch_event_inner(event, cx);
         if matches!(event.phase, crate::TouchPhase::Ended | crate::TouchPhase::Cancelled)
             && self.touch_session == Some(event.id)
@@ -6443,6 +6459,19 @@ impl Window {
                 self.end_cancelled_touch(cx);
             }
             self.dispatch_touch_session(event.phase, event.position, cx);
+            // The finger has gone: nothing is hovered any more (see `pointer_away`); what was hovered is told so by the next frame.
+            if !self.pointer_away {
+                self.pointer_away = true;
+                self.refresh();
+            }
+        }
+    }
+
+    /// A real mouse (or pen) is moving or pressing: the pointer is there again (`pointer_away`).
+    fn set_pointer_back(&mut self) {
+        if self.pointer_away {
+            self.pointer_away = false;
+            self.refresh();
         }
     }
 
@@ -6502,6 +6531,14 @@ impl Window {
     }
 
     fn dispatch_recognized_touch_gesture(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
+        // What a finger does (a tap, a scroll step of its coasting, a long press) is dispatched as the pointer's events at the finger's place, and what is under it is hovered while they are (a handler
+        // that asks `is_hovered` finds out it is the target); once they are dispatched the pointer is away again if the finger is (`pointer_away`).
+        let away = std::mem::replace(&mut self.pointer_away, false);
+        self.dispatch_recognized_touch_gesture_inner(gesture, cx);
+        self.pointer_away = away;
+    }
+
+    fn dispatch_recognized_touch_gesture_inner(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
         match gesture {
             RecognizedTouchGesture::Scroll(scroll_wheel) => {
                 self.mouse_position = scroll_wheel.position;
