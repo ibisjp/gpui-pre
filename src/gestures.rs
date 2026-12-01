@@ -231,6 +231,7 @@ impl ScrollPhysics {
 
     /// `fling_duration` under a ceiling (K0133 item 19): faster than `ceiling` the speed falls to it within `FLING_CAP_TIME` first. Only the exponential model has the ceiling.
     fn fling_duration_capped(self, speed: f32, ceiling: f32) -> Duration {
+        let speed = crate::scroll_motion::release_speed(speed, ceiling);
         match self {
             Self::Exponential { decay_per_ms } if speed > ceiling => {
                 let rest = self.fling_duration(ceiling);
@@ -243,6 +244,7 @@ impl ScrollPhysics {
 
     /// `fling_distance` under a ceiling: the first `FLING_CAP_TIME` slows in a straight line from `speed` to `ceiling`, then the fling is one released at `ceiling`.
     fn fling_distance_capped(self, speed: f32, ceiling: f32, elapsed: Duration) -> f32 {
+        let speed = crate::scroll_motion::release_speed(speed, ceiling);
         match self {
             Self::Exponential { .. } if speed > ceiling => {
                 let cap = motion_params().fling_cap_time;

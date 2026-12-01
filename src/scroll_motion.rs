@@ -31,6 +31,8 @@ pub const FLING_CAP_TIME: f32 = 0.2;
 pub const FLING_BOOST_RATIO: f32 = 0.8;
 /// The factor of the ceiling a boosted fling has.
 pub const FLING_BOOST_FACTOR: f32 = 2.0;
+/// A finger let go faster than the fling's ceiling has its speed cut to this many times the ceiling (batch 2 item 2: 1.2, so 4800 for the ceiling 4000, 9600 for a boosted one).
+pub const RELEASE_LIMIT: f32 = 1.2;
 /// The return spring's angular frequency (radians per second): `2π / 0.5` (SwiftUI's `Spring.smooth`, critically damped).
 pub const SPRING_OMEGA: f32 = std::f32::consts::TAU / 0.5;
 /// The numbers of the scroll feel that can be changed while the program runs (ibisOffice, 2026-12-01: so that the user can tune the coasting and the bounce on a phone from the settings window;
@@ -51,6 +53,9 @@ pub struct MotionParams {
     pub boost_factor: f32,
     /// The return spring's period in seconds ([`SPRING_OMEGA`] is `2π` over it).
     pub spring_period: f32,
+    /// A finger let go faster than the fling's ceiling has its speed cut to this many times the ceiling before the speed falls to the ceiling (ibisOffice batch 2 item 2: a flick far faster than
+    /// the ceiling carried the content into an end at a speed that threw it far out and took long to come back): [`RELEASE_LIMIT`].
+    pub release_limit: f32,
 }
 
 impl MotionParams {
@@ -63,16 +68,17 @@ impl MotionParams {
         boost_ratio: FLING_BOOST_RATIO,
         boost_factor: FLING_BOOST_FACTOR,
         spring_period: 0.5,
+        release_limit: RELEASE_LIMIT,
     };
     /// The least and the most of each field, in the order of the fields.
-    pub const RANGES: [(f32, f32); 7] = [(0.1, 1.0), (0.99, 0.9999), (1000., 12000.), (0.05, 1.0), (0.3, 1.0), (1.0, 4.0), (0.1, 1.5)];
+    pub const RANGES: [(f32, f32); 8] = [(0.1, 1.0), (0.99, 0.9999), (1000., 12000.), (0.05, 1.0), (0.3, 1.0), (1.0, 4.0), (0.1, 1.5), (1.0, 3.0)];
 
-    fn fields(self) -> [f32; 7] {
-        [self.rubber_band, self.deceleration_per_ms, self.fling_v_high, self.fling_cap_time, self.boost_ratio, self.boost_factor, self.spring_period]
+    fn fields(self) -> [f32; 8] {
+        [self.rubber_band, self.deceleration_per_ms, self.fling_v_high, self.fling_cap_time, self.boost_ratio, self.boost_factor, self.spring_period, self.release_limit]
     }
 
-    fn from_fields(f: [f32; 7]) -> Self {
-        Self { rubber_band: f[0], deceleration_per_ms: f[1], fling_v_high: f[2], fling_cap_time: f[3], boost_ratio: f[4], boost_factor: f[5], spring_period: f[6] }
+    fn from_fields(f: [f32; 8]) -> Self {
+        Self { rubber_band: f[0], deceleration_per_ms: f[1], fling_v_high: f[2], fling_cap_time: f[3], boost_ratio: f[4], boost_factor: f[5], spring_period: f[6], release_limit: f[7] }
     }
 
     /// Each field put inside its range (a number that is not one is the default).
@@ -86,8 +92,8 @@ impl MotionParams {
     }
 }
 
-static MOTION_PARAMS: [std::sync::atomic::AtomicU32; 7] = {
-    const D: [f32; 7] = [RUBBER_BAND_COEFFICIENT, DECELERATION_PER_MS, FLING_V_HIGH, FLING_CAP_TIME, FLING_BOOST_RATIO, FLING_BOOST_FACTOR, 0.5];
+static MOTION_PARAMS: [std::sync::atomic::AtomicU32; 8] = {
+    const D: [f32; 8] = [RUBBER_BAND_COEFFICIENT, DECELERATION_PER_MS, FLING_V_HIGH, FLING_CAP_TIME, FLING_BOOST_RATIO, FLING_BOOST_FACTOR, 0.5, RELEASE_LIMIT];
     [
         std::sync::atomic::AtomicU32::new(D[0].to_bits()),
         std::sync::atomic::AtomicU32::new(D[1].to_bits()),
@@ -96,12 +102,13 @@ static MOTION_PARAMS: [std::sync::atomic::AtomicU32; 7] = {
         std::sync::atomic::AtomicU32::new(D[4].to_bits()),
         std::sync::atomic::AtomicU32::new(D[5].to_bits()),
         std::sync::atomic::AtomicU32::new(D[6].to_bits()),
+        std::sync::atomic::AtomicU32::new(D[7].to_bits()),
     ]
 };
 
 /// The numbers the scroll feel has now.
 pub fn motion_params() -> MotionParams {
-    let mut f = [0.; 7];
+    let mut f = [0.; 8];
     for (i, cell) in MOTION_PARAMS.iter().enumerate() {
         f[i] = f32::from_bits(cell.load(std::sync::atomic::Ordering::Relaxed));
     }
@@ -267,6 +274,8 @@ impl ScrollMotion {
         if !matches!(self.phase, Phase::Dragging { .. }) {
             return;
         }
+        // The speed the finger had is cut to `RELEASE_LIMIT` times the ceiling (the content that goes into an end, or past it, with a far greater speed threw itself far out and took long to come back).
+        let speed = release_speed(speed, ceiling);
         let stretch = self.stretch();
         if stretch != 0. {
             let edge = if stretch < 0. { 0. } else { self.max };
@@ -363,9 +372,9 @@ impl FlingBoost {
 /// to it in a straight line in [`FLING_CAP_TIME`]; from there (or from the start, when not faster) it slows by [`DECELERATION_PER_MS`].
 pub fn capped_coast_at(from: f32, speed: f32, ceiling: f32, t: f32) -> (f32, f32) {
     let sign = if speed < 0. { -1. } else { 1. };
-    let v0 = speed.abs();
+    let v0 = release_speed(speed, ceiling).abs();
     if v0 <= ceiling {
-        return coast_at(from, speed, t);
+        return coast_at(from, sign * v0, t);
     }
     let cap = motion_params().fling_cap_time;
     if t <= cap {
@@ -378,9 +387,15 @@ pub fn capped_coast_at(from: f32, speed: f32, ceiling: f32, t: f32) -> (f32, f32
     (from + sign * (first + rest), sign * v.abs())
 }
 
+/// The speed a fling starts at when the finger let go at `speed` under `ceiling`: the same when it is not faster than the ceiling, else `RELEASE_LIMIT` times the ceiling (whatever faster it was: a
+/// speed far above the ceiling threw the content far past an end and took long to come back; ibisOffice batch 2 item 2), keeping its sign.
+pub fn release_speed(speed: f32, ceiling: f32) -> f32 {
+    if speed.abs() > ceiling { speed.signum() * ceiling * motion_params().release_limit } else { speed }
+}
+
 /// The time (seconds) a fling let go at `speed` under `ceiling` stops: its speed is under [`STOP_SPEED`].
 pub fn capped_coast_duration(speed: f32, ceiling: f32) -> f32 {
-    let v0 = speed.abs();
+    let v0 = release_speed(speed, ceiling).abs();
     let (start_speed, lead) = if v0 > ceiling { (ceiling, motion_params().fling_cap_time) } else { (v0, 0.) };
     if start_speed <= STOP_SPEED {
         return lead;
