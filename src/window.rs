@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 3 item 10): `Window::text_input_accepted` (for the scenarios).
 // Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 2 item 8): `Window::tooltip_shown` (for the scenarios).
 // Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 2 item 8): `Window::finger_down`; what is under a finger is hovered from the touch-down (hover styles), until it lifts or the touch becomes a scroll.
 // Modified by ibis inc. for ibisOffice (2026-11-30, #323): `Window::paint_image` draws the grey box of a `RenderImage::new_placeholder` with its label.
@@ -6480,6 +6481,15 @@ impl Window {
     /// ibis inc. (mobile batch 2 item 8): a finger is on the screen (a touch session is going). What is under it is hovered for the hover styles, but hover listeners (`on_hover`) are not told.
     pub fn finger_down(&self) -> bool {
         self.touch_session.is_some()
+    }
+
+    /// ibis inc. (mobile batch 3 item 10, for the scenarios): whether the window's text input handler (the focused field's) takes typed text, as the Android and iOS platforms ask after a tap
+    /// to show or hide the soft keyboard; `None` when no field has the focus (no handler is registered).
+    pub fn text_input_accepted(&mut self, cx: &mut App) -> Option<bool> {
+        let mut handler = self.platform_window.take_input_handler()?;
+        let accepted = handler.accepts_text_input(self, cx);
+        self.platform_window.set_input_handler(handler);
+        Some(accepted)
     }
 
     /// ibis inc. (mobile batch 2 item 8, for the scenarios): a tooltip is shown now.
