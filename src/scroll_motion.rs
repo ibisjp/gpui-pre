@@ -33,6 +33,88 @@ pub const FLING_BOOST_RATIO: f32 = 0.8;
 pub const FLING_BOOST_FACTOR: f32 = 2.0;
 /// The return spring's angular frequency (radians per second): `2π / 0.5` (SwiftUI's `Spring.smooth`, critically damped).
 pub const SPRING_OMEGA: f32 = std::f32::consts::TAU / 0.5;
+/// The numbers of the scroll feel that can be changed while the program runs (ibisOffice, 2026-12-01: so that the user can tune the coasting and the bounce on a phone from the settings window;
+/// the constants above are the defaults). Process-wide, read at each use; a set value outside `MotionParams::RANGES` is put inside it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionParams {
+    /// [`RUBBER_BAND_COEFFICIENT`].
+    pub rubber_band: f32,
+    /// [`DECELERATION_PER_MS`].
+    pub deceleration_per_ms: f32,
+    /// [`FLING_V_HIGH`].
+    pub fling_v_high: f32,
+    /// [`FLING_CAP_TIME`].
+    pub fling_cap_time: f32,
+    /// [`FLING_BOOST_RATIO`].
+    pub boost_ratio: f32,
+    /// [`FLING_BOOST_FACTOR`].
+    pub boost_factor: f32,
+    /// The return spring's period in seconds ([`SPRING_OMEGA`] is `2π` over it).
+    pub spring_period: f32,
+}
+
+impl MotionParams {
+    /// The defaults: the constants.
+    pub const DEFAULT: Self = Self {
+        rubber_band: RUBBER_BAND_COEFFICIENT,
+        deceleration_per_ms: DECELERATION_PER_MS,
+        fling_v_high: FLING_V_HIGH,
+        fling_cap_time: FLING_CAP_TIME,
+        boost_ratio: FLING_BOOST_RATIO,
+        boost_factor: FLING_BOOST_FACTOR,
+        spring_period: 0.5,
+    };
+    /// The least and the most of each field, in the order of the fields.
+    pub const RANGES: [(f32, f32); 7] = [(0.1, 1.0), (0.99, 0.9999), (1000., 12000.), (0.05, 1.0), (0.3, 1.0), (1.0, 4.0), (0.1, 1.5)];
+
+    fn fields(self) -> [f32; 7] {
+        [self.rubber_band, self.deceleration_per_ms, self.fling_v_high, self.fling_cap_time, self.boost_ratio, self.boost_factor, self.spring_period]
+    }
+
+    fn from_fields(f: [f32; 7]) -> Self {
+        Self { rubber_band: f[0], deceleration_per_ms: f[1], fling_v_high: f[2], fling_cap_time: f[3], boost_ratio: f[4], boost_factor: f[5], spring_period: f[6] }
+    }
+
+    /// Each field put inside its range (a number that is not one is the default).
+    pub fn clamped(self) -> Self {
+        let defaults = Self::DEFAULT.fields();
+        let mut f = self.fields();
+        for (i, value) in f.iter_mut().enumerate() {
+            *value = if value.is_finite() { value.clamp(Self::RANGES[i].0, Self::RANGES[i].1) } else { defaults[i] };
+        }
+        Self::from_fields(f)
+    }
+}
+
+static MOTION_PARAMS: [std::sync::atomic::AtomicU32; 7] = {
+    const D: [f32; 7] = [RUBBER_BAND_COEFFICIENT, DECELERATION_PER_MS, FLING_V_HIGH, FLING_CAP_TIME, FLING_BOOST_RATIO, FLING_BOOST_FACTOR, 0.5];
+    [
+        std::sync::atomic::AtomicU32::new(D[0].to_bits()),
+        std::sync::atomic::AtomicU32::new(D[1].to_bits()),
+        std::sync::atomic::AtomicU32::new(D[2].to_bits()),
+        std::sync::atomic::AtomicU32::new(D[3].to_bits()),
+        std::sync::atomic::AtomicU32::new(D[4].to_bits()),
+        std::sync::atomic::AtomicU32::new(D[5].to_bits()),
+        std::sync::atomic::AtomicU32::new(D[6].to_bits()),
+    ]
+};
+
+/// The numbers the scroll feel has now.
+pub fn motion_params() -> MotionParams {
+    let mut f = [0.; 7];
+    for (i, cell) in MOTION_PARAMS.iter().enumerate() {
+        f[i] = f32::from_bits(cell.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    MotionParams::from_fields(f)
+}
+
+/// Change the numbers of the scroll feel (each put inside its range).
+pub fn set_motion_params(params: MotionParams) {
+    for (cell, value) in MOTION_PARAMS.iter().zip(params.clamped().fields()) {
+        cell.store(value.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Below this speed (pixels per second) a coast has stopped (the same as the touch recognizer's `MOMENTUM_STOP_VELOCITY`).
 const STOP_SPEED: f32 = 10.;
 /// Below this distance (pixels) from the end, at this speed or less, the spring has come to rest.
@@ -45,7 +127,8 @@ pub fn rubber_band(x: f32, extent: f32) -> f32 {
     if x <= 0. || extent <= 0. {
         return 0.;
     }
-    x * extent * RUBBER_BAND_COEFFICIENT / (extent + RUBBER_BAND_COEFFICIENT * x)
+    let c = motion_params().rubber_band;
+    x * extent * c / (extent + c * x)
 }
 
 /// The inverse of [`rubber_band`]: how far the finger went for the content to show `shown` past the end (`shown < extent`).
@@ -54,7 +137,7 @@ pub fn rubber_band_inverse(shown: f32, extent: f32) -> f32 {
         return 0.;
     }
     let shown = shown.min(extent * 0.999_999);
-    shown * extent / (RUBBER_BAND_COEFFICIENT * (extent - shown))
+    shown * extent / (motion_params().rubber_band * (extent - shown))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,7 +248,7 @@ impl ScrollMotion {
     /// The finger lifted at `speed` (pixels per second, the change of the offset per second). Past an end the content springs back with
     /// that speed; inside, it coasts and slows by [`DECELERATION_PER_MS`].
     pub fn release(&mut self, speed: f32) {
-        self.release_capped(speed, FLING_V_HIGH);
+        self.release_capped(speed, motion_params().fling_v_high);
     }
 
     /// The speed of the content now when it coasts (pixels per second, unsigned), else 0: what a finger that catches it finds it moving at.
@@ -255,16 +338,18 @@ pub struct FlingBoost {
 impl FlingBoost {
     /// A finger came down on content that moves at `moving_speed` (pixels per second; 0 if it was still). It stops it: the boost it had is over, and a new one is armed if it was fast.
     pub fn touch_down(&mut self, moving_speed: f32) {
-        self.armed = moving_speed.abs() >= FLING_BOOST_RATIO * FLING_V_HIGH;
+        let p = motion_params();
+        self.armed = moving_speed.abs() >= p.boost_ratio * p.fling_v_high;
         self.boosted = false;
     }
 
     /// The finger is let go at `speed`: the ceiling this fling has.
     pub fn ceiling_for_release(&mut self, speed: f32) -> f32 {
-        let boost = (self.armed || self.boosted) && speed.abs() > FLING_V_HIGH;
+        let p = motion_params();
+        let boost = (self.armed || self.boosted) && speed.abs() > p.fling_v_high;
         self.armed = false;
         self.boosted = boost;
-        if boost { FLING_V_HIGH * FLING_BOOST_FACTOR } else { FLING_V_HIGH }
+        if boost { p.fling_v_high * p.boost_factor } else { p.fling_v_high }
     }
 
     /// The content stopped: the boost is over.
@@ -282,7 +367,7 @@ pub fn capped_coast_at(from: f32, speed: f32, ceiling: f32, t: f32) -> (f32, f32
     if v0 <= ceiling {
         return coast_at(from, speed, t);
     }
-    let cap = FLING_CAP_TIME;
+    let cap = motion_params().fling_cap_time;
     if t <= cap {
         let v = v0 + (ceiling - v0) * t / cap;
         let distance = v0 * t + (ceiling - v0) * t * t / (2. * cap);
@@ -296,7 +381,7 @@ pub fn capped_coast_at(from: f32, speed: f32, ceiling: f32, t: f32) -> (f32, f32
 /// The time (seconds) a fling let go at `speed` under `ceiling` stops: its speed is under [`STOP_SPEED`].
 pub fn capped_coast_duration(speed: f32, ceiling: f32) -> f32 {
     let v0 = speed.abs();
-    let (start_speed, lead) = if v0 > ceiling { (ceiling, FLING_CAP_TIME) } else { (v0, 0.) };
+    let (start_speed, lead) = if v0 > ceiling { (ceiling, motion_params().fling_cap_time) } else { (v0, 0.) };
     if start_speed <= STOP_SPEED {
         return lead;
     }
@@ -305,7 +390,7 @@ pub fn capped_coast_duration(speed: f32, ceiling: f32) -> f32 {
 
 /// `ln` of the fraction of the speed left after one second: `0.998` per millisecond is `0.998¹⁰⁰⁰` per second.
 fn decay_ln_per_second() -> f32 {
-    DECELERATION_PER_MS.ln() * 1000.
+    motion_params().deceleration_per_ms.ln() * 1000.
 }
 
 /// Where a coast from `from` at `speed` (pixels per second) is after `t` seconds, and its speed then: `x = x₀ + v₀·(rᵗ − 1)/ln r`.
@@ -333,9 +418,10 @@ fn coast_reaching(from: f32, speed: f32, ceiling: f32, edge: f32, within: f32) -
 
 /// The critically damped spring after `t` seconds: the distance from the end and its speed, from distance `y0` at speed `w0`.
 fn spring_at(y0: f32, w0: f32, t: f32) -> (f32, f32) {
-    let decay = (-SPRING_OMEGA * t).exp();
-    let b = w0 + SPRING_OMEGA * y0;
-    ((y0 + b * t) * decay, (w0 - SPRING_OMEGA * b * t) * decay)
+    let omega = std::f32::consts::TAU / motion_params().spring_period;
+    let decay = (-omega * t).exp();
+    let b = w0 + omega * y0;
+    ((y0 + b * t) * decay, (w0 - omega * b * t) * decay)
 }
 
 #[cfg(test)]

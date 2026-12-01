@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use scheduler::Instant;
 
-use crate::scroll_motion::{FLING_CAP_TIME, FlingBoost};
+use crate::scroll_motion::{FlingBoost, motion_params};
 use smallvec::SmallVec;
 
 use crate::{
@@ -195,10 +195,19 @@ impl ScrollPhysics {
         Self::ios()
     }
 
+    /// An exponential physics with the default decay ([`ScrollPhysics::ios`]) takes the decay the scroll feel has now (`scroll_motion::motion_params`: the user's tuning, ibisOffice 2026-12-01); one built
+    /// with another decay keeps it.
+    fn tuned(self) -> Self {
+        match self {
+            Self::Exponential { decay_per_ms } if decay_per_ms == crate::scroll_motion::DECELERATION_PER_MS => Self::Exponential { decay_per_ms: motion_params().deceleration_per_ms },
+            other => other,
+        }
+    }
+
     /// How long a fling released at `speed` pixels per second coasts before
     /// it stops.
     fn fling_duration(self, speed: f32) -> Duration {
-        match self {
+        match self.tuned() {
             Self::Exponential { decay_per_ms } => {
                 if speed <= MOMENTUM_STOP_VELOCITY {
                     return Duration::ZERO;
@@ -226,7 +235,7 @@ impl ScrollPhysics {
             Self::Exponential { decay_per_ms } if speed > ceiling => {
                 let rest = self.fling_duration(ceiling);
                 let _ = decay_per_ms;
-                Duration::from_secs_f32(FLING_CAP_TIME) + rest
+                Duration::from_secs_f32(motion_params().fling_cap_time) + rest
             }
             _ => self.fling_duration(speed),
         }
@@ -236,7 +245,7 @@ impl ScrollPhysics {
     fn fling_distance_capped(self, speed: f32, ceiling: f32, elapsed: Duration) -> f32 {
         match self {
             Self::Exponential { .. } if speed > ceiling => {
-                let cap = FLING_CAP_TIME;
+                let cap = motion_params().fling_cap_time;
                 let t = elapsed.as_secs_f32();
                 if t <= cap {
                     return speed * t + (ceiling - speed) * t * t / (2. * cap);
@@ -257,7 +266,7 @@ impl ScrollPhysics {
             return 0.;
         }
         let elapsed = elapsed.min(duration);
-        match self {
+        match self.tuned() {
             Self::Exponential { decay_per_ms } => {
                 // ∫₀ᵗ v₀·kᵐˢ dms, with speed converted to pixels per
                 // millisecond.
