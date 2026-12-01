@@ -3333,7 +3333,8 @@ impl Window {
     }
 
     pub(crate) fn last_input_was_touch(&self) -> bool {
-        self.last_input_modality == InputModality::Touch
+        // (ibis inc., mobile batch 2 item 8: while a finger is down what is under it shows its hover colour: `finger_down`.)
+        self.last_input_modality == InputModality::Touch && !self.finger_down()
     }
 
     /// The current state of the keyboard's capslock
