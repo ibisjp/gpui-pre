@@ -131,6 +131,7 @@ impl ShapedLine {
             descent: layout.descent,
             runs: layout.runs.clone(),
             len,
+            ligatures: layout.ligatures.clone(),
         });
         self
     }
@@ -398,6 +399,7 @@ impl<'a> ShapedLineCursor<'a> {
                 descent: self.line.layout.descent,
                 runs,
                 len: byte_index - previous_index,
+                ligatures: Vec::new(),
             }),
             text: SharedString::new(&self.line.text[previous_index..byte_index]),
             decoration_runs: decorations,
@@ -1028,6 +1030,7 @@ mod tests {
                     glyphs: shaped_glyphs,
                 }],
                 len: text.len(),
+                ligatures: Vec::new(),
             }),
             text: SharedString::new(text),
             decoration_runs: SmallVec::from(decorations.to_vec()),
@@ -1456,6 +1459,7 @@ mod tests {
                     },
                 ],
                 len: 6,
+                ligatures: Vec::new(),
             }),
             text: "abcdef".into(),
             decoration_runs: SmallVec::new(),
@@ -1628,6 +1632,7 @@ mod tests {
             descent: layout.descent,
             runs,
             len: layout.len,
+            ligatures: Vec::new(),
         });
         line
     }
@@ -1696,6 +1701,7 @@ mod tests {
                     },
                 ],
                 len: 10,
+                ligatures: Vec::new(),
             }),
             text: "a😀bcdef".into(),
             decoration_runs: SmallVec::new(),

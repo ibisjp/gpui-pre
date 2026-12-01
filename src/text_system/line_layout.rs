@@ -29,6 +29,59 @@ pub struct LineLayout {
     pub runs: Vec<ShapedRun>,
     /// The length of the line in utf-8 bytes
     pub len: usize,
+    /// The clusters of several letters the font shows as one glyph (the ligature of `ffi`), found when the line was laid out (`find_ligatures`; added by ibis inc.): a caret can stand between their letters.
+    pub ligatures: Vec<Ligature>,
+}
+
+/// A run of letters shown as one glyph (a ligature), added by ibis inc. (ibisOffice, text caret by click): Word puts the caret between its letters, the width shared equally.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ligature {
+    /// The byte range of the letters in the line's text.
+    pub start: usize,
+    /// The end of the range.
+    pub end: usize,
+    /// The byte offsets between the letters (`start < b < end`), one for each boundary inside the ligature.
+    pub interior: Vec<usize>,
+}
+
+/// Whether `c` stays with the letter before it (a combining mark, a variation selector, a joiner): it does not make a boundary of its own for the caret.
+fn joins_previous(c: char) -> bool {
+    matches!(u32::from(c), 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0x3099..=0x309A | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x200D | 0xE0100..=0xE01EF)
+}
+
+/// The ligatures of a line (the glyphs that show more than one letter), from the glyphs' indexes and the text. Left to right text only: a line whose glyph indexes do not grow has none.
+pub(crate) fn find_ligatures(layout: &LineLayout, text: &str) -> Vec<Ligature> {
+    let mut indexes: Vec<usize> = Vec::new();
+    for run in &layout.runs {
+        for glyph in &run.glyphs {
+            if let Some(&last) = indexes.last() {
+                if glyph.index < last {
+                    return Vec::new();
+                }
+                if glyph.index == last {
+                    continue;
+                }
+            }
+            indexes.push(glyph.index);
+        }
+    }
+    let mut found = Vec::new();
+    for (i, &start) in indexes.iter().enumerate() {
+        let end = indexes.get(i + 1).copied().unwrap_or(layout.len).min(text.len());
+        if end <= start || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        let mut interior = Vec::new();
+        for (at, c) in text[start..end].char_indices().skip(1) {
+            if !joins_previous(c) {
+                interior.push(start + at);
+            }
+        }
+        if !interior.is_empty() {
+            found.push(Ligature { start, end, interior });
+        }
+    }
+    found
 }
 
 /// A run of text that has been shaped .
@@ -100,14 +153,49 @@ impl LineLayout {
                 }
             }
         }
+        // The boundaries inside a ligature, at equal parts of its glyph (modified by ibis inc.).
+        for ligature in &self.ligatures {
+            for &boundary in &ligature.interior {
+                let distance = (self.x_for_index(boundary) - x).abs();
+                if distance < best_distance || (distance == best_distance && boundary < best_index) {
+                    best_distance = distance;
+                    best_index = boundary;
+                }
+            }
+        }
         if (self.width - x).abs() < best_distance {
             best_index = self.len;
         }
         best_index
     }
 
+    /// For a byte index between the letters of a ligature: the x of the ligature's left and right edges, and which boundary it is (`k` of `n` equal parts).
+    fn ligature_at(&self, index: usize) -> Option<(Pixels, Pixels, usize, usize)> {
+        let ligature = self.ligatures.iter().find(|l| index > l.start && index < l.end)?;
+        let k = ligature.interior.iter().position(|&b| b == index)? + 1;
+        let n = ligature.interior.len() + 1;
+        let (start_x, end_x) = (self.x_of_glyph_at(ligature.start), self.x_of_glyph_at(ligature.end));
+        Some((start_x, end_x, k, n))
+    }
+
+    /// The x of the first glyph whose index is `index` or later, the line's width after the last.
+    fn x_of_glyph_at(&self, index: usize) -> Pixels {
+        for run in &self.runs {
+            for glyph in &run.glyphs {
+                if glyph.index >= index {
+                    return glyph.position.x;
+                }
+            }
+        }
+        self.width
+    }
+
     /// The x position of the character at the given index
     pub fn x_for_index(&self, index: usize) -> Pixels {
+        // Between the letters of a ligature: the width of the glyph shared equally (modified by ibis inc.).
+        if let Some((start_x, end_x, k, n)) = self.ligature_at(index) {
+            return start_x + (end_x - start_x) * (k as f32 / n as f32);
+        }
         for run in &self.runs {
             for glyph in &run.glyphs {
                 if glyph.index >= index {
@@ -178,6 +266,7 @@ impl LineLayout {
             descent: self.descent,
             runs: left_runs,
             len: byte_index,
+            ligatures: Vec::new(),
         };
 
         let right = LineLayout {
@@ -187,6 +276,7 @@ impl LineLayout {
             descent: self.descent,
             runs: right_runs,
             len: self.len - byte_index,
+            ligatures: Vec::new(),
         };
 
         (left, right)
@@ -710,6 +800,7 @@ impl LineLayoutCache {
             if let Some(force_width) = force_width {
                 apply_force_width_to_layout(&mut layout, force_width);
             }
+            layout.ligatures = find_ligatures(&layout, &text);
 
             let key = Arc::new(CacheKey {
                 text,
@@ -861,6 +952,7 @@ impl LineLayoutCache {
         if let Some(force_width) = force_width {
             apply_force_width_to_layout(&mut layout, force_width);
         }
+        layout.ligatures = find_ligatures(&layout, &text);
 
         let key = Arc::new(HashedCacheKey {
             text_hash,
@@ -1100,6 +1192,7 @@ mod tests {
                 glyphs,
             }],
             len: 0,
+            ligatures: Vec::new(),
         }
     }
 
