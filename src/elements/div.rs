@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 2 item 8): hover listeners are not told of a finger's press (`Window::finger_down`).
 //! Div is the central, reusable element that most GPUI trees will be built from.
 //! It functions as a container for other elements, and provides a number of
 //! useful features for laying out and styling its children as well as binding
@@ -3198,8 +3199,10 @@ impl Interactivity {
                 let hover_listener_mode = self.hover_listener_mode;
 
                 if has_mouse_down.borrow().is_none() {
-                    let is_hovered =
-                        !cx.has_active_drag() && hover_listener_mode.is_hovered(hitbox, window);
+                    // (ibis inc.: a finger's press hovers for the styles only: `Window::finger_down`.)
+                    let is_hovered = !cx.has_active_drag()
+                        && !window.finger_down()
+                        && hover_listener_mode.is_hovered(hitbox, window);
                     if is_hovered != *was_hovered.borrow() {
                         let update_hover = update_hover.clone();
                         window.defer(cx, move |window, cx| {

@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 2 item 8): `Window::finger_down`; what is under a finger is hovered from the touch-down (hover styles), until it lifts or the touch becomes a scroll.
 // Modified by ibis inc. for ibisOffice (2026-11-30, #323): `Window::paint_image` draws the grey box of a `RenderImage::new_placeholder` with its label.
 // Modified by ibis inc. for ibisOffice (2026-11-23): added `Window::read_back_offscreen`.
 // Modified by ibis inc. for ibisOffice (2026-11-08): added `Window::paint_offscreen` and `Window::paint_textured_quad`.
@@ -6444,6 +6445,13 @@ impl Window {
         if event.phase == crate::TouchPhase::Started && self.touch_session.is_none() {
             self.touch_session = Some(event.id);
             self.dispatch_touch_session(crate::TouchPhase::Started, event.position, cx);
+            // ibis inc. (mobile batch 2 item 8): what is under the finger is hovered at once, so that a button answers the touch-down with its hover colour (until the finger lifts, or the touch
+            // turns into a scroll or is taken by a second finger: `dispatch_recognized_touch_gesture`). Hover listeners (`on_hover`) are not told of it (`Window::finger_down`).
+            self.mouse_position = event.position;
+            if self.pointer_away {
+                self.pointer_away = false;
+            }
+            self.refresh();
         }
         // The finger that lifts is the last of the session: from here on nothing is hovered (`pointer_away`), also in the frame that the tap it ends draws (the tap's own events are dispatched with the
         // pointer where the finger was: `dispatch_recognized_touch_gesture`).
@@ -6465,6 +6473,11 @@ impl Window {
                 self.refresh();
             }
         }
+    }
+
+    /// ibis inc. (mobile batch 2 item 8): a finger is on the screen (a touch session is going). What is under it is hovered for the hover styles, but hover listeners (`on_hover`) are not told.
+    pub fn finger_down(&self) -> bool {
+        self.touch_session.is_some()
     }
 
     /// A real mouse (or pen) is moving or pressing: the pointer is there again (`pointer_away`).
@@ -6534,8 +6547,14 @@ impl Window {
         // What a finger does (a tap, a scroll step of its coasting, a long press) is dispatched as the pointer's events at the finger's place, and what is under it is hovered while they are (a handler
         // that asks `is_hovered` finds out it is the target); once they are dispatched the pointer is away again if the finger is (`pointer_away`).
         let away = std::mem::replace(&mut self.pointer_away, false);
+        // ibis inc. (mobile batch 2 item 8): a touch that turns into a scroll (or is taken by a second finger) is not a press any more: the hover colour of the button under the finger goes.
+        let stops_press = matches!(gesture, RecognizedTouchGesture::Scroll(_) | RecognizedTouchGesture::FirstFingerTaken(_));
         self.dispatch_recognized_touch_gesture_inner(gesture, cx);
-        self.pointer_away = away;
+        let now_away = away || (stops_press && self.touch_session.is_some());
+        if now_away != self.pointer_away {
+            self.refresh();
+        }
+        self.pointer_away = now_away;
     }
 
     fn dispatch_recognized_touch_gesture_inner(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
