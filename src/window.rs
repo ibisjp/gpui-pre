@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 2 item 8): `Window::tooltip_shown` (for the scenarios).
 // Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 2 item 8): `Window::finger_down`; what is under a finger is hovered from the touch-down (hover styles), until it lifts or the touch becomes a scroll.
 // Modified by ibis inc. for ibisOffice (2026-11-30, #323): `Window::paint_image` draws the grey box of a `RenderImage::new_placeholder` with its label.
 // Modified by ibis inc. for ibisOffice (2026-11-23): added `Window::read_back_offscreen`.
@@ -6478,6 +6479,11 @@ impl Window {
     /// ibis inc. (mobile batch 2 item 8): a finger is on the screen (a touch session is going). What is under it is hovered for the hover styles, but hover listeners (`on_hover`) are not told.
     pub fn finger_down(&self) -> bool {
         self.touch_session.is_some()
+    }
+
+    /// ibis inc. (mobile batch 2 item 8, for the scenarios): a tooltip is shown now.
+    pub fn tooltip_shown(&self) -> bool {
+        self.tooltip_bounds.is_some()
     }
 
     /// A real mouse (or pen) is moving or pressing: the pointer is there again (`pointer_away`).
