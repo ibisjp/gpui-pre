@@ -1,4 +1,5 @@
 // Added by ibis inc. for ibisOffice (2026-11-29, issue #323): the one record of the graphics memory the platform layers take and give back.
+// Modified by ibis inc. for ibisOffice (2026-12-03): `#[allow(deprecated)]` on the two `fetch_update` uses (the newest toolchain renames it to `try_update`; the stable one has only the old name).
 //! A record of the graphics memory the application holds, by kind: the platform layers (the sprite atlases, the offscreen passes, the vertex buffers, the
 //! back buffer) say what they take with [`lease`] and give it back by dropping the [`Lease`]. This module only counts; the policy (the limit, what to drop
 //! first, the grey box) is the application's: it reads [`total`] and [`bytes_of`] and frees what it holds when the total is over its limit.
@@ -29,6 +30,7 @@ static BYTES: [AtomicUsize; KINDS] = [AtomicUsize::new(0), AtomicUsize::new(0), 
 static MAX_TEXTURE: AtomicU32 = AtomicU32::new(0);
 
 /// The biggest texture the graphics device takes, in pixels along a side: the platform layer says it when it has made its device (0 until then).
+#[allow(deprecated)] // `fetch_update` is `try_update` on the newest toolchain; stable has only the old name.
 pub fn set_max_texture_size(side: u32) {
     let _ = MAX_TEXTURE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| Some(if old == 0 { side } else { old.min(side) }));
 }
@@ -101,6 +103,7 @@ pub fn total() -> usize {
 }
 
 /// Adds `delta` (negative to give back) to what is held for `kind`, for an owner that counts for itself instead of holding a [`Lease`].
+#[allow(deprecated)] // As `set_max_texture_size`.
 pub fn adjust(kind: Kind, delta: isize) {
     if delta >= 0 {
         BYTES[kind as usize].fetch_add(delta as usize, Ordering::Relaxed);
