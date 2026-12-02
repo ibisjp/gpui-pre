@@ -1,5 +1,6 @@
 // Added by ibis inc. (ibisOffice K0065): the scroll feel of UIScrollView (coasting, the pull past an end, the spring back) as pure
 // functions, for every platform with a touch screen. Not part of upstream gpui-pre; Apache-2.0.
+// Modified by ibis inc. for ibisOffice (2026-12-03): documentation comments on `ScrollMotion::new` and `is_dragging` (no warnings).
 //! One-axis scrolling that moves as `UIScrollView` does: it follows the finger, stretches past an end with resistance, coasts on
 //! release, and springs back (modified by ibis inc., ibisOffice K0065).
 //!
@@ -173,6 +174,7 @@ pub struct ScrollMotion {
 }
 
 impl ScrollMotion {
+    /// A motion at rest at `offset` of a content that scrolls up to `max` (a view of `extent`); the offset is kept inside `0..=max`.
     pub fn new(offset: f32, max: f32, extent: f32) -> Self {
         let max = max.max(0.);
         Self { offset: offset.clamp(0., max), max, extent, phase: Phase::Idle }
@@ -203,6 +205,7 @@ impl ScrollMotion {
         !matches!(self.phase, Phase::Idle)
     }
 
+    /// Whether a finger is dragging the content now.
     pub fn is_dragging(&self) -> bool {
         matches!(self.phase, Phase::Dragging { .. })
     }
