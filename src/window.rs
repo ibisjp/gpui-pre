@@ -12,6 +12,7 @@
 // Modified by ibis inc. for ibisOffice (2026-10-28): added `Window::is_recording_paints_only`.
 // Modified by ibis inc. for ibisOffice (2026-10-01): `Window::paint_path` composites the path over the whole device pixels around it (its partly covered edge pixels were cut off).
 // Modified by ibis inc. for ibisOffice (2026-10-18): added `Window::snapshot_rendered_scene` and `Window::paint_scene_snapshot`.
+// Modified by ibis inc. for ibisOffice (2026-12-03): the unused `AtlasTile` import is removed (no warnings).
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 use crate::PaintRecord;
@@ -21,7 +22,7 @@ use crate::Inspector;
 use crate::profiler;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
+    AsyncWindowContext, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
     Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
