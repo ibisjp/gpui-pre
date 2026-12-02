@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-02): a mouse release is dispatched as if the pointer were there (`pointer_away` is for the hover only).
 // Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 3 item 10): `Window::text_input_accepted` (for the scenarios).
 // Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 2 item 8): `Window::tooltip_shown` (for the scenarios).
 // Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 2 item 8): `Window::finger_down`; what is under a finger is hovered from the touch-down (hover styles), until it lifts or the touch becomes a scroll.
@@ -6361,7 +6362,14 @@ impl Window {
         };
 
         if let Some(any_mouse_event) = event.mouse_event() {
+            // ibis inc.: the release of a button reaches what the press went to, whatever the hover says: `pointer_away` (nothing is hovered after a finger) is for the hover only. A
+            // release that comes after the finger has gone (the platform's own mouse events of a touch, a shape dragged by a finger: issue #330) must not be dropped by the hit test.
+            let is_up = matches!(event, PlatformInput::MouseUp(_));
+            let away = if is_up { std::mem::replace(&mut self.pointer_away, false) } else { self.pointer_away };
             self.dispatch_mouse_event(any_mouse_event, cx);
+            if is_up {
+                self.pointer_away = away;
+            }
         } else if let Some(any_key_event) = event.keyboard_event() {
             self.dispatch_key_event(any_key_event, cx);
         } else if let Some(touch_event) = event.touch_event() {
