@@ -1,6 +1,7 @@
 // Added by ibis inc. (ibisOffice K0065): the scroll feel of UIScrollView (coasting, the pull past an end, the spring back) as pure
 // functions, for every platform with a touch screen. Not part of upstream gpui-pre; Apache-2.0.
 // Modified by ibis inc. for ibisOffice (2026-12-03): documentation comments on `ScrollMotion::new` and `is_dragging` (no warnings).
+// Modified by ibis inc. for ibisOffice (2026-12-03, K0153 item 4): `DECELERATION_PER_MS` is 0.996 (it was 0.9984): a flick of 1000 px/s coasts 249.5 px (it was 624.5); the tests say the new numbers.
 //! One-axis scrolling that moves as `UIScrollView` does: it follows the finger, stretches past an end with resistance, coasts on
 //! release, and springs back (modified by ibis inc., ibisOffice K0065).
 //!
@@ -21,8 +22,9 @@ use std::time::Duration;
 /// Apple's constant of the rubber band (`c` in the module docs).
 pub const RUBBER_BAND_COEFFICIENT: f32 = 0.55;
 /// The fraction of the speed that is left after each millisecond (modified by ibis inc., 2026-11-30, ibisOffice K0133 item 19: `UIScrollView`'s normal rate is 0.998, which carries a flick
-/// of 1000 px/s 499 px; 0.9984 carries it 625 px, about a screen of a phone: the user's measure of a short flick, "a screen or so").
-pub const DECELERATION_PER_MS: f32 = 0.9984;
+/// of 1000 px/s 499 px; 0.9984 carried it 625 px, about a screen of a phone). Modified by ibis inc. (2026-12-03, ibisOffice K0153 item 4, the user's decision after trying 0.9984 on the phone): 0.996 carries it 249.5 px,
+/// about a third of a screen: the flick of a finger is short.
+pub const DECELERATION_PER_MS: f32 = 0.996;
 /// The speed (pixels per second) a fling is let to have (K0133 item 19). A finger that lets go faster has the content slow down to it within [`FLING_CAP_TIME`], and from there it
 /// slows as any fling does. 4000 is half of the recognizer's own ceiling (8000): twice it is the highest a boosted fling reaches.
 pub const FLING_V_HIGH: f32 = 4000.;
@@ -480,17 +482,17 @@ mod tests {
         let k = DECELERATION_PER_MS.ln() * 1000.;
         let expected = 1000. * ((k).exp() - 1.) / k;
         assert!((position - expected).abs() < 0.01);
-        // The total distance of a fling is v₀ / (−ln r per ms · 1000) = 624.5 px for v₀ = 1000 (K0133 item 19: a short flick carries about a screen of a phone).
+        // The total distance of a fling is v₀ / (−ln r per ms · 1000) = 249.5 px for v₀ = 1000 (K0153 item 4: it was 624.5 at 0.9984, K0133 item 19).
         let (far, _) = coast_at(0., 1000., 60.);
-        assert!((far - 1000. / -k).abs() < 0.5 && (far - 624.5).abs() < 1.0, "{far}");
+        assert!((far - 1000. / -k).abs() < 0.5 && (far - 249.5).abs() < 1.0, "{far}");
     }
 
     #[test]
-    fn a_short_flick_carries_about_a_screen() {
-        // T-19-06: 1000 px/s, a body of 600 to 800 pt: 0.8 H to 1.2 H.
+    fn a_short_flick_carries_about_a_third_of_a_screen() {
+        // T-19-06 (K0153 item 4: it was 0.8 H to 1.2 H at 0.9984): 1000 px/s, a body of 600 to 800 pt: 0.3 H to 0.45 H.
         let (far, _) = coast_at(0., 1000., 60.);
         for height in [600., 626., 700., 800.] {
-            assert!(far >= 0.8 * height - 1. && far <= 1.2 * height + 1., "{far} for a body of {height}");
+            assert!(far >= 0.3 * height - 1. && far <= 0.45 * height + 1., "{far} for a body of {height}");
         }
     }
 
@@ -594,7 +596,7 @@ mod tests {
             ticks += 1;
             assert!(ticks < 2000, "it stops");
         }
-        // It stops when the speed is down to STOP_SPEED (10 px/s), which leaves 10 / k px of the 624.5 px unspent.
+        // It stops when the speed is down to STOP_SPEED (10 px/s), which leaves 10 / k px of the 249.5 px unspent.
         let k = -DECELERATION_PER_MS.ln() * 1000.;
         assert!((motion.offset() - (10. + 1000. / k - STOP_SPEED / k)).abs() < 1., "{}", motion.offset());
     }
