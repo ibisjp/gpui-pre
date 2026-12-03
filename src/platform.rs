@@ -1933,13 +1933,14 @@ impl PlatformInputHandler {
 
     #[allow(dead_code)]
     pub fn accepts_text_input(&mut self, window: &mut Window, cx: &mut App) -> bool {
-        self.handler.accepts_text_input(window, cx)
+        // ibis inc. (ibisOffice K0153 item 1): the press that has just closed a popup is no press for a field: the soft keyboard is not asked for by it (`Window::popup_press_swallowed`).
+        !window.popup_press_swallowed() && self.handler.accepts_text_input(window, cx)
     }
 
     #[allow(dead_code)]
     pub fn query_accepts_text_input(&mut self) -> bool {
         self.cx
-            .update(|window, cx| self.handler.accepts_text_input(window, cx))
+            .update(|window, cx| !window.popup_press_swallowed() && self.handler.accepts_text_input(window, cx))
             .unwrap_or(true)
     }
 

@@ -1237,6 +1237,9 @@ pub struct Window {
     /// mouse move or press (`dispatch_event`) makes it one again. A tap is dispatched as a mouse down and up at the finger's place, and without this what came under that place later (a menu's
     /// scroll rows) was told it was hovered, and a tapped button kept its hover colour.
     pointer_away: bool,
+    /// ibis inc. (ibisOffice K0153 item 1): the last mouse down (a finger's tap enters as one) closed a popup and went no further (`popup_guard` of gpui-component): the field the focus goes back to
+    /// is not asked for by that press, so the soft keyboard does not come up for it (`PlatformInputHandler::accepts_text_input`).
+    popup_press_swallowed: bool,
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
@@ -2118,6 +2121,7 @@ impl Window {
             mouse_position,
             mouse_hit_test: HitTest::default(),
             pointer_away: false,
+            popup_press_swallowed: false,
             modifiers,
             capslock,
             scale_factor,
@@ -6485,6 +6489,16 @@ impl Window {
                 self.refresh();
             }
         }
+    }
+
+    /// Whether the last mouse down closed a popup and went no further (see the field).
+    pub fn popup_press_swallowed(&self) -> bool {
+        self.popup_press_swallowed
+    }
+
+    /// The popup guard says whether the mouse down it has just seen was swallowed (it closed a popup).
+    pub fn set_popup_press_swallowed(&mut self, swallowed: bool) {
+        self.popup_press_swallowed = swallowed;
     }
 
     /// ibis inc. (mobile batch 2 item 8): a finger is on the screen (a touch session is going). What is under it is hovered for the hover styles, but hover listeners (`on_hover`) are not told.
