@@ -3536,6 +3536,29 @@ impl Interactivity {
                     style.refine(hover_style);
                 }
             }
+
+            // ibis inc. (ibisOffice K0153 item 3): what a finger is down on shows its active colour (the mouse's pressed one), not the hover colour, from the touch-down: an element that has an active style takes
+            // it over the hover one while a finger is down on it (`Window::finger_down`; what turns into a scroll or is taken by a second finger is no longer hovered: `pointer_away`).
+            if window.finger_down()
+                && let Some(active_style) = self.active_style.as_ref()
+            {
+                let under_the_finger = if let Some(hitbox) = hitbox {
+                    hitbox.is_hovered(window)
+                } else if let Some(element_state) = element_state.as_ref() {
+                    element_state.hover_state.as_ref().map(|state| state.borrow().element).unwrap_or(false)
+                } else {
+                    false
+                };
+                if under_the_finger {
+                    style.refine(active_style);
+                }
+            }
+            if window.finger_down()
+                && let Some(group_active) = self.group_active_style.as_ref()
+                && GroupHitboxes::get(&group_active.group, cx).is_some_and(|id| id.is_hovered(window))
+            {
+                style.refine(&group_active.style);
+            }
         }
 
         if let Some(hitbox) = hitbox {
