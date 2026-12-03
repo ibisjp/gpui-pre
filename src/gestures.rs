@@ -1,4 +1,5 @@
 // Modified by ibis inc. for ibisOffice (2026-12-03): the clock-reading `handle_event` and `tick_momentum` (nobody called them; the window gives its own `now`) are removed (no warnings).
+// Modified by ibis inc. for ibisOffice (2026-12-03, K0153 item 4): the comment of the two-finger coast test says the distance at the new rate (0.996).
 //! Touch gesture recognition vocabulary.
 //!
 //! GPUI recognizes gestures from raw [`TouchEvent`](crate::TouchEvent)s in a
@@ -2507,7 +2508,7 @@ mod tests {
         let RecognizedTouchGesture::Scroll(ref ended_scroll) = ended[0] else { panic!("the end: {ended:?}") };
         assert_eq!((ended_scroll.touch_phase, ended_scroll.touch_fingers), (TouchPhase::Ended, 2));
         assert!(recognizer.has_momentum(), "lifted at speed: it coasts");
-        // After 100 ms a coast of 1 px/ms has gone about 92 px (0.9984 per ms), upward, as two fingers' events.
+        // After 100 ms a coast of 1 px/ms has gone about 82 px (0.996 per ms; 90 px in the 112 ms of the 7 ticks), upward, as two fingers' events.
         let mut moved = 0.;
         let mut t = end;
         for _ in 0..7 {
