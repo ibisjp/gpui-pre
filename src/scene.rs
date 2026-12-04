@@ -3,6 +3,7 @@
 // Modified by ibis inc. for ibisOffice (2026-10-21): added `OutlineDash` and `OutlineStroke::dash` (a stroked outline keeps its dash pattern for a PDF).
 // Modified by ibis inc. for ibisOffice (2026-11-23): `OffscreenReadback` (the pixels of an offscreen pass, read back without blocking).
 // Modified by ibis inc. for ibisOffice (2026-11-08): offscreen passes (`Scene::begin_offscreen`) and `TexturedQuad`, a texture drawn with a 3D transform.
+// Modified by ibis inc. for ibisOffice (2026-12-04): a sprite with a transformation that is moved (an offscreen pass, a replayed cached paint) has the matrix take the offset back (`M * offset`), so a sheared or turned glyph keeps its place (#89 ライト スピード).
 // todo("windows"): remove
 #![cfg_attr(windows, allow(dead_code))]
 
@@ -597,11 +598,14 @@ impl Primitive {
             let oy = origin.y.0;
             let rx = r[0][0] * ox + r[0][1] * oy;
             let ry = r[1][0] * ox + r[1][1] * oy;
+            // The vertices of the sprite are at absolute device positions that the matrix then moves, so moving the sprite by `offset` has the matrix
+            // take the offset back as it takes it (`M * offset`): a shear or a turn is not carried over to the new place by the translation alone.
+            let (mx, my) = (r[0][0] * offset.0 + r[0][1] * offset.1, r[1][0] * offset.0 + r[1][1] * offset.1);
             TransformationMatrix {
                 rotation_scale: r,
                 translation: [
-                    ox - rx + scale * (t[0] - ox + rx) + offset.0,
-                    oy - ry + scale * (t[1] - oy + ry) + offset.1,
+                    ox - rx + scale * (t[0] - ox + rx) + offset.0 - mx,
+                    oy - ry + scale * (t[1] - oy + ry) + offset.1 - my,
                 ],
             }
         };

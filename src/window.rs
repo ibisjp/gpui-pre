@@ -6168,6 +6168,12 @@ impl Window {
         subscription
     }
 
+    /// The cursor the last frame asks for at the mouse's position (the arrow where nothing asks): what a test reads to see which cursor a user would have.
+    /// Added by ibis inc. (ibisOffice K0142).
+    pub fn requested_cursor_style(&self) -> CursorStyle {
+        self.rendered_frame.cursor_style(self).unwrap_or(CursorStyle::Arrow)
+    }
+
     fn reset_cursor_style(&self, cx: &mut App) {
         // Set the cursor only if we're the active window.
         if self.is_window_hovered() {
