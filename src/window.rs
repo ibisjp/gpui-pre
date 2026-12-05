@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): a renderer that could not make an offscreen texture says so (`take_offscreen_failure`), and the window paints its offscreens in place from then on.
 // Modified by ibis inc. for ibisOffice (2026-12-02): a mouse release is dispatched as if the pointer were there (`pointer_away` is for the hover only).
 // Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 3 item 10): `Window::text_input_accepted` (for the scenarios).
 // Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 2 item 8): `Window::tooltip_shown` (for the scenarios).
@@ -1207,6 +1208,7 @@ pub struct Window {
     retained_paint_off: bool,
     #[cfg(feature = "fault-injection")]
     offscreen_creation_fails: bool,
+    offscreens_unavailable: std::cell::Cell<bool>,
     retained_paint_replays: usize,
     retained_paint_records: usize,
     pub(crate) viewport_size: Size<Pixels>,
@@ -2086,6 +2088,7 @@ impl Window {
             retained_paint_off: false,
             #[cfg(feature = "fault-injection")]
             offscreen_creation_fails: false,
+            offscreens_unavailable: std::cell::Cell::new(false),
             retained_paint_replays: 0,
             retained_paint_records: 0,
             platform_window,
@@ -3648,6 +3651,12 @@ impl Window {
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
         self.platform_window.draw(&self.rendered_frame.scene);
+        // The renderer could not make the texture of an offscreen pass (the device's memory, a texture over its largest size), so that pass was not drawn: from the next
+        // frame on, this window paints its offscreens in place and retains none (`paint_offscreen`), and the next frame is drawn now. Modified by ibis inc. for ibisOffice
+        // (2026-12-05, GitHub issue #324 R12).
+        if self.note_offscreen_failure() {
+            self.refresh();
+        }
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(
             present_start,
@@ -5625,14 +5634,35 @@ impl Window {
 
     /// Whether the offscreen passes are made to fail (see [`Window::fail_offscreen_creation`]): always false without the feature `fault-injection`.
     fn offscreen_creation_fails(&self) -> bool {
+        // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): or the renderer could not make an offscreen texture (`offscreens_unavailable`).
         #[cfg(feature = "fault-injection")]
         {
-            self.offscreen_creation_fails
+            self.offscreen_creation_fails || self.offscreens_unavailable.get()
         }
         #[cfg(not(feature = "fault-injection"))]
         {
-            false
+            self.offscreens_unavailable.get()
         }
+    }
+
+    /// Whether this window paints its offscreens in place because its renderer could not make the texture of one (see `PlatformWindow::take_offscreen_failure`).
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (2026-12-05, GitHub issue #324 R12).
+    pub fn offscreens_painted_in_place(&self) -> bool {
+        self.offscreens_unavailable.get()
+    }
+
+    /// Asks the platform window whether its renderer failed to make an offscreen texture in the frame it drew last; the first time it did, this window paints its offscreens
+    /// in place from then on, forgets the textures it retained, and the call returns true (the caller draws the frame again: that one lacked the pass).
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (2026-12-05, GitHub issue #324 R12).
+    pub(crate) fn note_offscreen_failure(&mut self) -> bool {
+        if !self.platform_window.take_offscreen_failure() || self.offscreens_unavailable.get() {
+            return false;
+        }
+        log::warn!("an offscreen texture could not be made: offscreens are painted in place from now on");
+        self.offscreens_unavailable.set(true);
+        self.cached_offscreens.clear();
+        true
     }
 
     /// Makes every offscreen pass fail to be made, or not (for tests of the fallback: the child of an offscreen is then painted in place, nothing is retained, and the frame is the frame without any pass).

@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `take_offscreen_failure` from the headless renderer.
 use crate::{
     AnyWindowHandle, Bounds, DevicePixels, DispatchEventResult, GpuSpecs, HeadlessAtlas, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler,
@@ -537,6 +538,11 @@ impl PlatformWindow for TestWindow {
 
     fn sprite_atlas(&self) -> sync::Arc<dyn crate::PlatformAtlas> {
         self.0.lock().sprite_atlas.clone()
+    }
+
+    // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): the headless renderer's failures to make an offscreen texture reach the window.
+    fn take_offscreen_failure(&self) -> bool {
+        self.0.lock().renderer.as_mut().is_some_and(|renderer| renderer.take_offscreen_failure())
     }
 
     #[cfg(any(test, feature = "headless-app"))]

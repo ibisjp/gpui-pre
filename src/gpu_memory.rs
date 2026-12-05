@@ -1,4 +1,5 @@
 // Added by ibis inc. for ibisOffice (2026-11-29, issue #323): the one record of the graphics memory the platform layers take and give back.
+// Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `fail_offscreen_textures`, a test's switch that makes the renderers refuse the textures of offscreen passes.
 // Modified by ibis inc. for ibisOffice (2026-12-03): `#[allow(deprecated)]` on the two `fetch_update` uses (the newest toolchain renames it to `try_update`; the stable one has only the old name).
 //! A record of the graphics memory the application holds, by kind: the platform layers (the sprite atlases, the offscreen passes, the vertex buffers, the
 //! back buffer) say what they take with [`lease`] and give it back by dropping the [`Lease`]. This module only counts; the policy (the limit, what to drop
@@ -28,6 +29,21 @@ const KINDS: usize = 6;
 static BYTES: [AtomicUsize; KINDS] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
 
 static MAX_TEXTURE: AtomicU32 = AtomicU32::new(0);
+
+static OFFSCREEN_TEXTURES_FAIL: AtomicBool = AtomicBool::new(false);
+
+/// Whether a renderer is to fail to make the texture of an offscreen pass as if the device had refused it (see [`fail_offscreen_textures`]); always false without the
+/// feature `fault-injection`.
+pub fn offscreen_textures_fail() -> bool {
+    cfg!(feature = "fault-injection") && OFFSCREEN_TEXTURES_FAIL.load(Ordering::Relaxed)
+}
+
+/// Makes the renderers fail to make the texture of every new offscreen pass (a device out of memory, a texture over its largest size), or not: for the tests of the
+/// fallback, which then see the window paint its offscreens in place. Only with the feature `fault-injection`; no product build has it.
+#[cfg(feature = "fault-injection")]
+pub fn fail_offscreen_textures(fails: bool) {
+    OFFSCREEN_TEXTURES_FAIL.store(fails, Ordering::Relaxed);
+}
 
 /// The biggest texture the graphics device takes, in pixels along a side: the platform layer says it when it has made its device (0 until then).
 #[allow(deprecated)] // `fetch_update` is `try_update` on the newest toolchain; stable has only the old name.

@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `capture_screenshot` draws the frame again when the renderer could not make an offscreen texture.
 //! Cross-platform headless app context for tests that need real text shaping.
 //!
 //! This replaces the macOS-only `HeadlessMetalAppContext` with a platform-neutral
@@ -167,7 +168,18 @@ impl HeadlessAppContext {
     /// returns `Some` via [`HeadlessAppContext::with_platform`].
     pub fn capture_screenshot(&mut self, window: AnyWindowHandle) -> Result<RgbaImage> {
         let mut app = self.app.borrow_mut();
-        app.update_window(window, |_, window, _| window.render_to_image())?
+        // The renderer could not make an offscreen texture for this frame (so a pass is missing from it): the window now paints its offscreens in place, and the
+        // frame is drawn again and read, as a window that presents draws the next frame at once (`Window::note_offscreen_failure`). Modified by ibis inc. for
+        // ibisOffice (2026-12-05, GitHub issue #324 R12).
+        app.update_window(window, |_, window, cx| {
+            let image = window.render_to_image()?;
+            if !window.note_offscreen_failure() {
+                return Ok(image);
+            }
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.render_to_image()
+        })?
     }
 
     /// Returns the text system.

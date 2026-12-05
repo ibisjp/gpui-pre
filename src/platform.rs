@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `PlatformWindow::take_offscreen_failure` and `PlatformHeadlessRenderer::take_offscreen_failure`.
 // Modified by ibis inc. for ibisOffice (2026-09-28): decoded images get `bleed_into_transparent`.
 // Modified by ibis inc. for ibisOffice (2026-09-29): added `PlatformTextSystem::font_data`.
 // Modified by ibis inc. for ibisOffice (2026-10-20): added `PlatformTextSystem::synthetic_style`.
@@ -974,6 +975,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
     fn draw(&self, scene: &Scene);
+    /// Whether the renderer failed to make the texture of an offscreen pass since the last call (that pass was not drawn): the window then paints its offscreens in
+    /// place (see `Window::paint_offscreen`). Added in ibisOffice's fork of gpui-pre 0.3.6 (2026-12-05, GitHub issue #324 R12).
+    fn take_offscreen_failure(&self) -> bool {
+        false
+    }
     fn schedule_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;
@@ -1126,6 +1132,11 @@ pub trait PlatformHeadlessRenderer {
     /// same CPU-side scene encoding and GPU submission as drawing to a real
     /// window, but doesn't block on GPU completion or copy pixels back.
     fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<()>;
+
+    /// See `PlatformWindow::take_offscreen_failure`. Added in ibisOffice's fork of gpui-pre 0.3.6 (2026-12-05, GitHub issue #324 R12).
+    fn take_offscreen_failure(&mut self) -> bool {
+        false
+    }
 
     /// Returns the sprite atlas used by this renderer.
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
