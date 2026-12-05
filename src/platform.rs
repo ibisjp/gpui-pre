@@ -2802,6 +2802,11 @@ pub enum CursorStyle {
     /// A cursor indicating that the operation will result in a context menu
     /// corresponds to the CSS cursor value `context-menu`
     ContextualMenu,
+
+    /// A cursor indicating that the item under it can be moved in any direction (an arrow with four arrows)
+    /// corresponds to the CSS cursor value `move` (Windows `IDC_SIZEALL`)
+    // Added by ibis inc. (modified file): the cursor Office shows over a shape's frame and body (ibisOffice K0142).
+    Move,
 }
 
 /// A clipboard item that should be copied to the clipboard
