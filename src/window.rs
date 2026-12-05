@@ -1204,6 +1204,9 @@ pub struct Window {
     cached_offscreens: FxHashMap<crate::OffscreenId, (u64, f32)>,
     cached_paints: FxHashMap<u64, (u64, f32, Point<ScaledPixels>, SceneSnapshot)>,
     retained_cached_paints: Vec<u64>,
+    retained_paint_off: bool,
+    retained_paint_replays: usize,
+    retained_paint_records: usize,
     pub(crate) viewport_size: Size<Pixels>,
     layout_engine: Option<TaffyLayoutEngine>,
     pub(crate) root: Option<AnyView>,
@@ -2078,6 +2081,9 @@ impl Window {
             cached_offscreens: FxHashMap::default(),
             cached_paints: FxHashMap::default(),
             retained_cached_paints: Vec::new(),
+            retained_paint_off: false,
+            retained_paint_replays: 0,
+            retained_paint_records: 0,
             platform_window,
             display_id,
             is_resizable,
@@ -5592,7 +5598,8 @@ impl Window {
         // The renderer holds the textures of the frames it was given: a frame drawn and not presented (a harness that only reads back some frames, a frame drawn
         // twice before the display took one) leaves it without the texture a retained one names. So a texture is reused only when the frame before was presented.
         // Modified by ibis inc. for ibisOffice (2026-11-29, GitHub issue #324).
-        !self.needs_present.get()
+        !self.retained_paint_off
+            && !self.needs_present.get()
             && !self.paint_record_only
             && !self.next_frame.scene.in_offscreen()
             && self.cached_offscreens.get(&id).is_some_and(|&(k, scale)| k == key && scale == self.scale_factor)
@@ -5605,9 +5612,25 @@ impl Window {
     }
 
     pub(crate) fn can_reuse_cached_paint(&self, id: u64, key: u64) -> bool {
-        !self.paint_record_only
+        !self.retained_paint_off
+            && !self.paint_record_only
             && !self.next_frame.scene.in_offscreen()
             && self.cached_paints.get(&id).is_some_and(|(k, scale, _, _)| *k == key && *scale == self.scale_factor)
+    }
+
+    /// Turns the reuse of retained paint (`cached_paint`, `Offscreen::cached`) off or on: off, every frame is painted afresh (what a test compares the retained frames with).
+    /// Off by default; the product never calls it.
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (2026-12-05, GitHub issue #324).
+    pub fn set_retained_paint_off(&mut self, off: bool) {
+        self.retained_paint_off = off;
+    }
+
+    /// How many times retained paint was replayed and recorded in this window so far, and how many painted snapshots it holds now: `(replays, records, held)`.
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (2026-12-05, GitHub issue #324).
+    pub fn retained_paint_stats(&self) -> (usize, usize, usize) {
+        (self.retained_paint_replays, self.retained_paint_records, self.cached_paints.len())
     }
 
     pub(crate) fn current_scene_op_len(&self) -> usize {
@@ -5620,6 +5643,7 @@ impl Window {
             let snapshot = self.next_frame.scene.snapshot_range(start_op..end_op);
             let scaled_origin = origin.scale(self.scale_factor());
             self.cached_paints.insert(id, (key, self.scale_factor, scaled_origin, snapshot));
+            self.retained_paint_records += 1;
             self.retained_cached_paints.push(id);
         }
     }
@@ -5635,6 +5659,7 @@ impl Window {
             let offset = (new_origin.x.0 - old_origin.x.0, new_origin.y.0 - old_origin.y.0);
             self.next_frame.scene.replay_offset(&snapshot, offset, opacity, clip);
             self.retained_cached_paints.push(id);
+            self.retained_paint_replays += 1;
         }
     }
 
