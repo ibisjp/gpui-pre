@@ -68,6 +68,9 @@ screen-capture = ["scap"]
 stacker = ["dep:stacksafe"]
 # Modified by ibis inc. (2026-11-14): the headless app (TestPlatform, TestDispatcher, HeadlessAppContext), without the test
 # harness' crates (proptest, backtrace), so that the browser version can draw a window that only records what is painted.
+# Modified by ibis inc. (2026-12-05, GitHub issue #324 R12): `Window::fail_offscreen_creation`, a switch for tests that makes every offscreen pass fail to be made (so that the fallback of painting
+# the child in place can be tested). Not in any product build: only ibis-office-pptx's `scenarios` turns it on.
+fault-injection = []
 headless-app = ["http_client/test-support"]
 test-support = [
     "headless-app",

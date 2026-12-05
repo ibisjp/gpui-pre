@@ -1205,6 +1205,8 @@ pub struct Window {
     cached_paints: FxHashMap<u64, (u64, f32, Point<ScaledPixels>, SceneSnapshot)>,
     retained_cached_paints: Vec<u64>,
     retained_paint_off: bool,
+    #[cfg(feature = "fault-injection")]
+    offscreen_creation_fails: bool,
     retained_paint_replays: usize,
     retained_paint_records: usize,
     pub(crate) viewport_size: Size<Pixels>,
@@ -2082,6 +2084,8 @@ impl Window {
             cached_paints: FxHashMap::default(),
             retained_cached_paints: Vec::new(),
             retained_paint_off: false,
+            #[cfg(feature = "fault-injection")]
+            offscreen_creation_fails: false,
             retained_paint_replays: 0,
             retained_paint_records: 0,
             platform_window,
@@ -5555,7 +5559,7 @@ impl Window {
         f: impl FnOnce(&mut Window) -> R,
     ) -> R {
         self.invalidator.debug_assert_paint();
-        if self.paint_record_only || self.next_frame.scene.in_offscreen() {
+        if self.paint_record_only || self.next_frame.scene.in_offscreen() || self.offscreen_creation_fails() {
             return f(self);
         }
         let region = self.cover_bounds(bounds);
@@ -5599,6 +5603,7 @@ impl Window {
         // twice before the display took one) leaves it without the texture a retained one names. So a texture is reused only when the frame before was presented.
         // Modified by ibis inc. for ibisOffice (2026-11-29, GitHub issue #324).
         !self.retained_paint_off
+            && !self.offscreen_creation_fails()
             && !self.needs_present.get()
             && !self.paint_record_only
             && !self.next_frame.scene.in_offscreen()
@@ -5606,7 +5611,7 @@ impl Window {
     }
 
     pub(crate) fn record_cached_offscreen(&mut self, id: crate::OffscreenId, key: u64) {
-        if !self.paint_record_only && !self.next_frame.scene.in_offscreen() {
+        if !self.paint_record_only && !self.next_frame.scene.in_offscreen() && !self.offscreen_creation_fails() {
             self.cached_offscreens.insert(id, (key, self.scale_factor));
         }
     }
@@ -5616,6 +5621,27 @@ impl Window {
             && !self.paint_record_only
             && !self.next_frame.scene.in_offscreen()
             && self.cached_paints.get(&id).is_some_and(|(k, scale, _, _)| *k == key && *scale == self.scale_factor)
+    }
+
+    /// Whether the offscreen passes are made to fail (see [`Window::fail_offscreen_creation`]): always false without the feature `fault-injection`.
+    fn offscreen_creation_fails(&self) -> bool {
+        #[cfg(feature = "fault-injection")]
+        {
+            self.offscreen_creation_fails
+        }
+        #[cfg(not(feature = "fault-injection"))]
+        {
+            false
+        }
+    }
+
+    /// Makes every offscreen pass fail to be made, or not (for tests of the fallback: the child of an offscreen is then painted in place, nothing is retained, and the frame is the frame without any pass).
+    /// Only with the feature `fault-injection`; no product build has it.
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (2026-12-05, GitHub issue #324 R12).
+    #[cfg(feature = "fault-injection")]
+    pub fn fail_offscreen_creation(&mut self, fails: bool) {
+        self.offscreen_creation_fails = fails;
     }
 
     /// Turns the reuse of retained paint (`cached_paint`, `Offscreen::cached`) off or on: off, every frame is painted afresh (what a test compares the retained frames with).
