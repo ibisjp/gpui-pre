@@ -1221,6 +1221,8 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+    /// The turned rectangle (in pixels) glyphs are cut to (`with_turned_clip`; ibisOffice's fork, #365).
+    pub(crate) turned_clip: Option<crate::TurnedClip>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
@@ -2109,6 +2111,7 @@ impl Window {
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
+            turned_clip: None,
             element_opacity: 1.0,
             requested_autoscroll: None,
             last_text_input_configuration: None,
@@ -4192,6 +4195,18 @@ impl Window {
         id
     }
 
+    /// Invoke `f` with the glyphs it paints cut to `clip` (a turned rectangle, in pixels) as well as to the content mask, which can only be upright: a turned
+    /// text box's text is cut at the box's own edges (#365). The innermost clip is the one used.
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6.
+    pub fn with_turned_clip<R>(&mut self, clip: Option<crate::TurnedClip>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(clip) = clip else { return f(self) };
+        let saved = self.turned_clip.replace(clip);
+        let result = f(self);
+        self.turned_clip = saved;
+        result
+    }
+
     /// Invoke the given function with the given content mask after intersecting it
     /// with the current mask. This method should only be called during element drawing.
     // This function is called in a highly recursive manner in editor
@@ -4986,6 +5001,7 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
+        let turned_clip = self.turned_clip;
         self.record_paint(|clip| PaintRecord::Glyph {
             origin,
             font_id,
@@ -4995,6 +5011,7 @@ impl Window {
             transformation,
             emoji: false,
             clip,
+            turned_clip,
         });
         if self.paint_record_only {
             return Ok(());
@@ -5014,7 +5031,7 @@ impl Window {
         );
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
         let subpixel_rendering =
-            transformation.is_none() && self.should_use_subpixel_rendering(font_id, font_size);
+            transformation.is_none() && self.turned_clip.is_none() && self.should_use_subpixel_rendering(font_id, font_size);
         let dilation = self.text_system().glyph_dilation_for_color(color);
         let params = RenderGlyphParams {
             font_id,
@@ -5069,6 +5086,7 @@ impl Window {
                     color: color.opacity(element_opacity),
                     tile,
                     transformation: TransformationMatrix::unit(),
+                    turned_clip: crate::TurnedClip::NONE,
                 });
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
@@ -5079,6 +5097,7 @@ impl Window {
                     color: color.opacity(element_opacity),
                     tile,
                     transformation: transformation.unwrap_or_else(TransformationMatrix::unit),
+                    turned_clip: self.turned_clip.map_or(crate::TurnedClip::NONE, |c| c.scale(scale_factor)),
                 });
             }
         }
@@ -5121,6 +5140,7 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
         let opacity = self.element_opacity();
+        let turned_clip = self.turned_clip;
         self.record_paint(|clip| PaintRecord::Glyph {
             origin,
             font_id,
@@ -5130,6 +5150,7 @@ impl Window {
             transformation: None,
             emoji: true,
             clip,
+            turned_clip,
         });
         if self.paint_record_only {
             return Ok(());
@@ -5253,6 +5274,7 @@ impl Window {
             color: color.opacity(element_opacity),
             tile,
             transformation,
+            turned_clip: crate::TurnedClip::NONE,
         });
 
         Ok(())

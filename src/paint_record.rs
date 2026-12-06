@@ -69,6 +69,9 @@ pub enum PaintRecord {
         emoji: bool,
         /// The content mask.
         clip: Bounds<Pixels>,
+        /// The turned rectangle the glyph is cut to besides `clip` (in pixels; see
+        /// [`crate::Window::with_turned_clip`]). Added in ibisOffice's fork (#365).
+        turned_clip: Option<crate::TurnedClip>,
     },
     /// A raster image.
     Image {

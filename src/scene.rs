@@ -700,6 +700,12 @@ impl Primitive {
                     color: s.color,
                     tile: s.tile,
                     transformation: scale_transform(s.transformation),
+                    turned_clip: if s.turned_clip.is_none() {
+                        s.turned_clip
+                    } else {
+                        let c = scale_pt(Point::new(ScaledPixels(s.turned_clip.center[0]), ScaledPixels(s.turned_clip.center[1])));
+                        TurnedClip { center: [c.x.0, c.y.0], half_size: [s.turned_clip.half_size[0] * scale, s.turned_clip.half_size[1] * scale], ..s.turned_clip }
+                    },
                 })
             }
             Primitive::SubpixelSprite(s) => {
@@ -715,6 +721,7 @@ impl Primitive {
                     color: s.color,
                     tile: s.tile,
                     transformation: scale_transform(s.transformation),
+                    turned_clip: TurnedClip::NONE,
                 })
             }
             Primitive::PolychromeSprite(s) => {
@@ -1299,6 +1306,65 @@ impl Default for TransformationMatrix {
     }
 }
 
+/// A turned rectangle what is painted is cut to, besides the content mask (which is upright): its middle, half its width and height, and the cosine and sine of its
+/// clockwise turn. A turned text box's text is cut at the box's own edges (#365: text out of a box turned 45° was seen in the corners of the upright box round it).
+/// `half_size` below zero is no cut ([`TurnedClip::NONE`]).
+///
+/// Added in ibisOffice's fork of gpui-pre 0.3.6.
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[repr(C)]
+pub struct TurnedClip {
+    /// The rectangle's middle.
+    pub center: [f32; 2],
+    /// Half its width and half its height (below zero: no cut).
+    pub half_size: [f32; 2],
+    /// The cosine and the sine of its clockwise turn.
+    pub turn: [f32; 2],
+    /// Unused (the struct is two `Bounds` to the shaders).
+    pub pad: [f32; 2],
+}
+
+impl TurnedClip {
+    /// No cut.
+    pub const NONE: Self = Self { center: [0.0, 0.0], half_size: [-1.0, -1.0], turn: [1.0, 0.0], pad: [0.0, 0.0] };
+
+    /// The rectangle of `width` x `height` with its middle at `center`, turned `radians` clockwise.
+    pub fn new(center: [f32; 2], width: f32, height: f32, radians: f32) -> Self {
+        let (sin, cos) = radians.sin_cos();
+        Self { center, half_size: [width.max(0.0) / 2.0, height.max(0.0) / 2.0], turn: [cos, sin], pad: [0.0, 0.0] }
+    }
+
+    /// Whether this cuts at all.
+    pub fn is_none(&self) -> bool {
+        self.half_size[0] < 0.0 || self.half_size[1] < 0.0
+    }
+
+    /// The same rectangle, its middle and sides multiplied by `factor` (pixels to scaled pixels).
+    pub fn scale(self, factor: f32) -> Self {
+        if self.is_none() {
+            return self;
+        }
+        Self { center: [self.center[0] * factor, self.center[1] * factor], half_size: [self.half_size[0] * factor, self.half_size[1] * factor], ..self }
+    }
+
+    /// Whether `(x, y)` is inside (always, for no cut).
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        if self.is_none() {
+            return true;
+        }
+        let (dx, dy) = (x - self.center[0], y - self.center[1]);
+        let (cos, sin) = (self.turn[0], self.turn[1]);
+        let (u, v) = (cos * dx + sin * dy, -sin * dx + cos * dy);
+        u.abs() <= self.half_size[0] && v.abs() <= self.half_size[1]
+    }
+}
+
+impl Default for TurnedClip {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 #[repr(C)]
 #[expect(missing_docs)]
@@ -1310,6 +1376,8 @@ pub struct MonochromeSprite {
     pub color: Hsla,
     pub tile: AtlasTile,
     pub transformation: TransformationMatrix,
+    /// The turned rectangle the sprite is cut to (scaled pixels; added in ibisOffice's fork: #365).
+    pub turned_clip: TurnedClip,
 }
 
 impl From<MonochromeSprite> for Primitive {
@@ -1329,6 +1397,9 @@ pub struct SubpixelSprite {
     pub color: Hsla,
     pub tile: AtlasTile,
     pub transformation: TransformationMatrix,
+    /// Always [`TurnedClip::NONE`] (a glyph cut to a turned rectangle is a monochrome one): the field keeps the layout the monochrome sprite's, which the
+    /// shaders share (added in ibisOffice's fork: #365).
+    pub turned_clip: TurnedClip,
 }
 
 impl From<SubpixelSprite> for Primitive {
