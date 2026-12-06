@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-06): `RenderImage::new_streamed` and `PixelBytes::Owned` (an animation whose frames are made one at a time when they are shown).
 // Modified by ibis inc. for ibisOffice (2026-11-30, #323): `RenderImage::new_placeholder` (the grey box of a picture that did not fit the memory).
 use crate::{DevicePixels, Pixels, Result, SharedString, Size, size};
 use smallvec::SmallVec;
@@ -78,6 +79,8 @@ struct Releasable {
     delays: SmallVec<[Delay; 1]>,
     frames: Mutex<Option<Arc<SmallVec<[Frame; 1]>>>>,
     reload: Arc<dyn Fn() -> Option<SmallVec<[Frame; 1]>> + Send + Sync>,
+    /// Modified by ibis inc. (ibisOffice, GIF one frame at a time): when set, the image never holds frames; `pixels(i)` asks this for frame `i` alone.
+    stream: Option<Arc<dyn Fn(usize) -> Option<Frame> + Send + Sync>>,
 }
 
 /// The bytes of one frame of a [`RenderImage`], as it is now in memory or read again (dereferences to the bytes).
@@ -86,6 +89,8 @@ pub enum PixelBytes<'a> {
     Borrowed(&'a [u8]),
     /// The pixels of a releasable image: the ones it still holds, or read again.
     Shared(Arc<SmallVec<[Frame; 1]>>, usize),
+    /// One frame of a streamed image (`RenderImage::new_streamed`), made for this call alone.
+    Owned(Frame),
 }
 
 impl std::ops::Deref for PixelBytes<'_> {
@@ -94,6 +99,7 @@ impl std::ops::Deref for PixelBytes<'_> {
         match self {
             PixelBytes::Borrowed(bytes) => bytes,
             PixelBytes::Shared(frames, index) => frames[*index].buffer().as_raw().as_slice(),
+            PixelBytes::Owned(frame) => frame.buffer().as_raw().as_slice(),
         }
     }
 }
@@ -174,6 +180,25 @@ impl RenderImage {
             delays: frames.iter().map(|f| f.delay()).collect(),
             frames: Mutex::new(Some(Arc::new(frames))),
             reload,
+            stream: None,
+        });
+        image
+    }
+
+    /// An animation whose frames are never held together (modified by ibis inc., ibisOffice, GIF one frame at a time): only the sizes and delays are kept, and `load(i)`
+    /// makes frame `i` when it is asked for (`pixels`), to go into the sprite atlas and be let go. The caller keeps its decoder behind `load`.
+    pub fn new_streamed(
+        sizes: SmallVec<[(u32, u32); 1]>,
+        delays: SmallVec<[Delay; 1]>,
+        load: Arc<dyn Fn(usize) -> Option<Frame> + Send + Sync>,
+    ) -> Self {
+        let mut image = Self::new(SmallVec::new());
+        image.releasable = Some(Releasable {
+            sizes,
+            delays,
+            frames: Mutex::new(None),
+            reload: Arc::new(|| None),
+            stream: Some(load),
         });
         image
     }
@@ -205,6 +230,9 @@ impl RenderImage {
         };
         if frame_index >= r.sizes.len() {
             return None;
+        }
+        if let Some(load) = &r.stream {
+            return load(frame_index).map(PixelBytes::Owned);
         }
         let held = r.frames.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let frames = match held {
