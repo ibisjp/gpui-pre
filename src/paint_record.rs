@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-06, GitHub issue #365): an image's `opacity` has its color transform's transparency in it.
 // Added by ibis inc. for ibisOffice (2026-09-29): a record of what a window
 // paints, for exporting it as vector graphics.
 
@@ -99,7 +100,7 @@ pub enum PaintRecord {
         frame_index: usize,
         /// Drawn in grays.
         grayscale: bool,
-        /// The element's opacity.
+        /// The element's opacity, times what the color transform leaves after it (`ColorTransform::opacity_after`: the picture's transparency, ibisOffice #365).
         opacity: f32,
     },
     /// An underline or a strikethrough.

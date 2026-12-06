@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-06): `ColorTransform::transparency`, a transparency after the transform of any kind (the sprite's opacity), and `with_opacity` for every kind.
 // Modified by ibis inc. for ibisOffice (2026-09-29): a `Path` keeps the outline it was tessellated from (`Path::outline`).
 // Modified by ibis inc. for ibisOffice (2026-10-18): added `SceneSnapshot`, `Scene::snapshot_bounds`, and `Scene::replay_scaled`.
 // Modified by ibis inc. for ibisOffice (2026-10-21): added `OutlineDash` and `OutlineStroke::dash` (a stroked outline keeps its dash pattern for a PDF).
@@ -1345,7 +1346,7 @@ impl From<SubpixelSprite> for Primitive {
 /// * kind 3: a CMYK press's look (`cmyk`): `params[0]` black generation, `params[1]` ink limit, `params[2..5]` the paper, `params[5]` the lightest black.
 /// * kind 2: an opacity from the color. `params[0..3]` weights the red, green and blue, `params[3]` is added; the sum, kept between 0 and 1, multiplies the alpha (the
 ///   colors are left as they are, as the sprite's own opacity leaves them); `params[4]` is a transparency after it: the alpha is multiplied by 1 - `params[4]` too (0, none,
-///   as every kind 2 had before; a transparent color with an opacity is one transform: ibisOffice #365, modified by ibis inc.). A transparent color and an opacity are of
+///   with_opacity no longer sets it, a transparency after a transform of any kind being `transparency`: ibisOffice #365, modified by ibis inc.). A transparent color and an opacity are of
 ///   this kind (K0119).
 /// * kind 1: a matrix. `params[0..9]` is a 3 x 3 matrix (rows), `params[9..12]` the offset, both on the color (red, green, blue in 0..1; the
 ///   alpha is kept): out = clamp(M * rgb + offset, 0, 1). The picture's colors are straight (not multiplied by its alpha: the pipelines of the three
@@ -1358,6 +1359,10 @@ pub struct ColorTransform {
     pub kind: u32,
     /// The coefficients of `kind`.
     pub params: [f32; 16],
+    /// A transparency after the transform, whatever its kind (0 none, 1 clear): the picture's alpha is multiplied by 1 - `transparency` after the transform, as the sprite's own opacity
+    /// multiplies it (`Window::paint_image_soft` puts it into the sprite's opacity, and into the opacity of the paint record a PDF is made from). So a picture's transparency goes with any
+    /// color effect in one pass: a color made transparent, a matrix and a transparency together (ibisOffice #365; modified by ibis inc.).
+    pub transparency: f32,
 }
 
 impl ColorTransform {
@@ -1368,7 +1373,7 @@ impl ColorTransform {
             params[r * 3..r * 3 + 3].copy_from_slice(row);
         }
         params[9..12].copy_from_slice(&offset);
-        Self { kind: 1, params }
+        Self { kind: 1, params, transparency: 0.0 }
     }
 
     /// A color made transparent: the pixel's opacity falls the nearer its color is to `clear` (red, green, blue in 0..1), by the sum over the channels of
@@ -1381,24 +1386,26 @@ impl ColorTransform {
             params[c] = sign * slope;
             params[3] -= sign * slope * clear[c];
         }
-        Self { kind: 2, params }
+        Self { kind: 2, params, transparency: 0.0 }
     }
 
     /// Every pixel's opacity multiplied by `opacity` (0 to 1).
     pub fn opacity(opacity: f32) -> Self {
         let mut params = [0.0; 16];
         params[3] = opacity;
-        Self { kind: 2, params }
+        Self { kind: 2, params, transparency: 0.0 }
     }
 
-    /// An opacity from the color (kind 2) whose pixels are then made `opacity` (0 to 1) as opaque again: one transform for a transparent color and an opacity (ibisOffice #365).
-    /// `None` for another kind.
-    pub fn with_opacity(self, opacity: f32) -> Option<Self> {
+    /// The transform whose pixels are then made `opacity` (0 to 1) as opaque again (`transparency`): one transform for a color effect of any kind and an opacity (ibisOffice #365).
+    pub fn with_opacity(self, opacity: f32) -> Self {
         let mut out = self;
-        (self.kind == 2).then(|| {
-            out.params[4] = 1.0 - (1.0 - self.params[4]) * opacity.clamp(0.0, 1.0);
-            out
-        })
+        out.transparency = 1.0 - (1.0 - self.transparency.clamp(0.0, 1.0)) * opacity.clamp(0.0, 1.0);
+        out
+    }
+
+    /// What the transform leaves of the alpha after it (`1 - transparency`, between 0 and 1): the factor of the sprite's opacity.
+    pub fn opacity_after(&self) -> f32 {
+        1.0 - self.transparency.clamp(0.0, 1.0)
     }
 
     /// A CMYK press's look of the colors (K0124): each color is split into cyan, magenta, yellow and black (the black is `black_generation` of the gray part: 0 to 1), the
@@ -1410,7 +1417,7 @@ impl ColorTransform {
         params[1] = ink_limit;
         params[2..5].copy_from_slice(&paper);
         params[5] = black_level;
-        Self { kind: 3, params }
+        Self { kind: 3, params, transparency: 0.0 }
     }
 
     /// A matrix (as `matrix`) and, in the same pass, an opacity from the color the pixel had before the matrix (kind 5; ibisOffice K0119): the weighted sum `weights` of red, green and blue and
@@ -1431,7 +1438,7 @@ impl ColorTransform {
         params[0..3].copy_from_slice(&from);
         params[3..6].copy_from_slice(&to);
         params[6] = scale;
-        Self { kind: 4, params }
+        Self { kind: 4, params, transparency: 0.0 }
     }
 
     /// The transformed color of one pixel (red, green, blue, alpha in 0..1, the colors not multiplied by the alpha): the reference of the shaders' `apply_color_transform`

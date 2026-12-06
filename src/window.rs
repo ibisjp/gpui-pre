@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-06, GitHub issue #365): a picture's color transform's `transparency` multiplies its sprite's opacity (`paint_image_soft`).
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): a renderer that could not make an offscreen texture says so (`take_offscreen_failure`), and the window paints its offscreens in place from then on.
 // Modified by ibis inc. for ibisOffice (2026-12-02): a mouse release is dispatched as if the pointer were there (`pointer_away` is for the hover only).
 // Modified by ibis inc. for ibisOffice (2026-12-02, mobile batch 3 item 10): `Window::text_input_accepted` (for the scenarios).
@@ -5419,7 +5420,8 @@ impl Window {
             self.paint_image_placeholder(visible_bounds, label);
             return Ok(());
         }
-        let opacity = self.element_opacity();
+        // The transparency after the color transform (`ColorTransform::transparency`, any kind) is the sprite's opacity, here and in the record a PDF is made from (ibisOffice #365).
+        let opacity = self.element_opacity() * color.opacity_after();
         let turned = rotation != 0.0 || flip_h || flip_v;
         self.record_paint(|clip| PaintRecord::Image {
             bounds: image_bounds,
@@ -5497,7 +5499,7 @@ impl Window {
         let corner_radii = corner_radii
             .clamp_radii_for_quad_size(visible_bounds.size)
             .scale(self.scale_factor());
-        let opacity = self.element_opacity();
+        let opacity = self.element_opacity() * color.opacity_after();
 
         let shape = outline.and_then(|o| self.shape_table.insert(o)).unwrap_or((0, 0));
         self.next_frame.scene.insert_primitive(PolychromeSprite {
