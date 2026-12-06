@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-07, K0119 T23b): the outlines pictures are cut to are kept by the window by handle (`ShapeCache`, the ones used longest ago let go past its room), and each frame's table (`ShapeTable`) is made of the outlines its sprites name when the scene is finished (`PolychromeSprite::shape_handle`, the word that was `color_pad`).
 // Modified by ibis inc. for ibisOffice (2026-12-06): `ColorTransform::transparency`, a transparency after the transform of any kind (the sprite's opacity), and `with_opacity` for every kind.
 // Modified by ibis inc. for ibisOffice (2026-09-29): a `Path` keeps the outline it was tessellated from (`Path::outline`).
 // Modified by ibis inc. for ibisOffice (2026-10-18): added `SceneSnapshot`, `Scene::snapshot_bounds`, and `Scene::replay_scaled`.
@@ -348,6 +349,23 @@ impl Scene {
     }
 
     pub fn finish(&mut self) {
+        self.sort_primitives();
+        // The frame's table of outlines, for its sprites and its passes' (modified by ibis inc., K0119 T23b).
+        let mut handles = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for sprite in self.polychrome_sprites.iter().chain(self.offscreens.iter().flat_map(|pass| pass.scene.polychrome_sprites.iter())) {
+            if sprite.shape_handle != 0 && seen.insert(sprite.shape_handle) {
+                handles.push(sprite.shape_handle);
+            }
+        }
+        let ranges = if handles.is_empty() { Default::default() } else { self.shape_table.pack(&handles) };
+        let sprites = self.polychrome_sprites.iter_mut().chain(self.offscreens.iter_mut().flat_map(|pass| pass.scene.polychrome_sprites.iter_mut()));
+        for sprite in sprites {
+            (sprite.shape_start, sprite.shape_count) = ranges.get(&sprite.shape_handle).copied().unwrap_or((0, 0));
+        }
+    }
+
+    fn sort_primitives(&mut self) {
         self.shadows.sort_by_key(|shadow| shadow.order);
         self.quads.sort_by_key(|quad| quad.order);
         self.paths.sort_by_key(|path| path.order);
@@ -362,7 +380,7 @@ impl Scene {
         self.textured_quads.sort_by_key(|quad| quad.order);
         self.textured_meshes.sort_by_key(|mesh| mesh.order);
         for pass in &mut self.offscreens {
-            pass.scene.finish();
+            pass.scene.sort_primitives();
         }
     }
 
@@ -740,9 +758,9 @@ impl Primitive {
                     uv_height: s.uv_height,
                     color_kind: s.color_kind,
                     color_params: s.color_params,
-                    color_pad: 0,
-                    shape_start: s.shape_start,
-                    shape_count: s.shape_count,
+                    shape_handle: s.shape_handle,
+                    shape_start: 0,
+                    shape_count: 0,
                     soft_shift: s.soft_shift * scale,
                     soft_sigma: s.soft_sigma * scale,
                     grayscale: s.grayscale,
@@ -1720,51 +1738,132 @@ fn build_shape(outline: &ShapeOutline) -> Vec<[f32; 4]> {
     out
 }
 
-/// The most points the table holds; more are not kept (the picture is then not cut: callers keep outlines small).
+/// The most points one frame's table holds (the outlines of the pictures drawn in it); the outlines past it are not given (their pictures are then not cut).
 pub const SHAPE_TABLE_MAX_POINTS: usize = 1 << 16;
 
-/// The outlines pictures are cut to, kept for the window (the sprites name a range of them), as the renderers read them: a point is (x, y, 1 on the first point of
-/// a contour else 0, 0). Shared by the scenes of a window and its offscreen passes, so a sprite replayed from an earlier frame still names its outline.
+/// The most points of the outlines a window keeps built for the frames to come; past it, the ones used longest ago are let go (built again when asked again).
+pub const SHAPE_CACHE_MAX_POINTS: usize = 1 << 20;
+
+/// The outlines pictures are cut to, built (`build_shape`) and kept for a window by a handle that is never given again (a sprite carries it: `PolychromeSprite::shape_handle`).
+/// Each frame's table (`ShapeTable`) is made of the outlines its sprites name (modified by ibis inc., K0119 T23b: the window's one table kept every outline it was given and was full
+/// after some 60 different shapes, 65,536 points; a picture given a new outline after that was not cut).
 #[derive(Default)]
-pub struct ShapeTable {
-    inner: std::sync::Mutex<ShapeTableInner>,
+pub struct ShapeCache {
+    inner: std::sync::Mutex<ShapeCacheInner>,
 }
 
 #[derive(Default)]
-struct ShapeTableInner {
-    points: std::sync::Arc<Vec<[f32; 4]>>,
-    ranges: std::collections::HashMap<u64, (u32, u32)>,
-    version: u64,
+struct ShapeCacheInner {
+    /// The handle of an outline, by its key.
+    handles: std::collections::HashMap<u64, u32>,
+    /// The built points of a handle, its key, and the number of the frame that used it last.
+    built: std::collections::HashMap<u32, (u64, std::sync::Arc<Vec<[f32; 4]>>, u64)>,
+    points: usize,
+    last_handle: u32,
+    frame: u64,
 }
 
-impl ShapeTable {
-    /// The range (start, count) of the points of `outline`, put in the table if it is not there; `None` when it has no contour of three points or the table is full.
-    pub fn insert(&self, outline: &ShapeOutline) -> Option<(u32, u32)> {
-        let count = outline.point_count();
-        if count == 0 {
-            return None;
+impl ShapeCache {
+    /// The handle of `outline`, built and kept if it is not; 0 when it has no contour of three points or is larger than a frame's table.
+    pub fn insert(&self, outline: &ShapeOutline) -> u32 {
+        if outline.point_count() == 0 {
+            return 0;
         }
         let key = outline.key();
         let mut inner = self.inner.lock().unwrap();
-        if let Some(range) = inner.ranges.get(&key) {
-            return Some(*range);
+        if let Some(handle) = inner.handles.get(&key).copied() {
+            return handle;
         }
         let built = build_shape(outline);
-        if inner.points.len() + built.len() > SHAPE_TABLE_MAX_POINTS {
-            return None;
+        if built.len() > SHAPE_TABLE_MAX_POINTS {
+            return 0;
         }
-        let start = inner.points.len() as u32;
-        let len = built.len() as u32;
-        std::sync::Arc::make_mut(&mut inner.points).extend(built);
-        inner.version += 1;
-        inner.ranges.insert(key, (start, len));
-        Some((start, len))
+        inner.last_handle = inner.last_handle.wrapping_add(1).max(1);
+        let handle = inner.last_handle;
+        inner.points += built.len();
+        let frame = inner.frame;
+        inner.built.insert(handle, (key, std::sync::Arc::new(built), frame));
+        inner.handles.insert(key, handle);
+        inner.forget_old();
+        handle
     }
 
-    /// The points and a number that changes when they do (the renderers upload them when it changed).
+    /// One frame's table of the outlines of `handles` (in that order, each once), and where each is in it; an outline let go, or past the table's room, is not in it.
+    fn table(&self, handles: &[u32]) -> (Vec<[f32; 4]>, std::collections::HashMap<u32, (u32, u32)>) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.frame += 1;
+        let frame = inner.frame;
+        let mut points = Vec::new();
+        let mut ranges = std::collections::HashMap::new();
+        for handle in handles {
+            let Some(entry) = inner.built.get_mut(handle) else { continue };
+            entry.2 = frame;
+            if points.len() + entry.1.len() > SHAPE_TABLE_MAX_POINTS {
+                continue;
+            }
+            ranges.insert(*handle, (points.len() as u32, entry.1.len() as u32));
+            points.extend_from_slice(&entry.1);
+        }
+        (points, ranges)
+    }
+}
+
+impl ShapeCacheInner {
+    /// Past `SHAPE_CACHE_MAX_POINTS`, the outlines used longest ago are let go (not those of the frame being made).
+    fn forget_old(&mut self) {
+        if self.points <= SHAPE_CACHE_MAX_POINTS {
+            return;
+        }
+        let mut by_age: Vec<(u64, u32)> = self.built.iter().filter(|(_, e)| e.2 < self.frame).map(|(h, e)| (e.2, *h)).collect();
+        by_age.sort_unstable();
+        for (_, handle) in by_age {
+            if self.points <= SHAPE_CACHE_MAX_POINTS {
+                break;
+            }
+            if let Some((key, built, _)) = self.built.remove(&handle) {
+                self.points -= built.len();
+                self.handles.remove(&key);
+            }
+        }
+    }
+}
+
+/// The outlines the pictures of a frame are cut to, as the renderers read them: a point is (x, y, 1 on the first point of a contour else 0, 0). Made when the frame's scene
+/// is finished (`Scene::finish`) from the outlines its sprites and those of its offscreen passes name (their `shape_start` and `shape_count` are then set), so a sprite
+/// replayed from an earlier frame (a cached paint) is given its outline again. The scene's offscreen passes share their scene's table (the renderers bind it once a frame).
+/// Modified by ibis inc. (K0119 T23b): it was the window's one table of every outline given.
+#[derive(Default)]
+pub struct ShapeTable {
+    cache: std::sync::Arc<ShapeCache>,
+    packed: std::sync::Mutex<(u64, std::sync::Arc<Vec<[f32; 4]>>)>,
+}
+
+impl ShapeTable {
+    /// A frame's table made from the window's `cache`.
+    pub fn new(cache: std::sync::Arc<ShapeCache>) -> Self {
+        Self { cache, packed: Default::default() }
+    }
+
+    /// The points and a number that changes when they do (the renderers upload them when it changed): the same outlines give the same number, in either of a window's frames.
     pub fn points(&self) -> (u64, std::sync::Arc<Vec<[f32; 4]>>) {
-        let inner = self.inner.lock().unwrap();
-        (inner.version, inner.points.clone())
+        self.packed.lock().unwrap().clone()
+    }
+
+    /// Make the table of the outlines `handles` name; where each is in it.
+    fn pack(&self, handles: &[u32]) -> std::collections::HashMap<u32, (u32, u32)> {
+        use std::hash::{Hash, Hasher};
+        let (points, ranges) = self.cache.table(handles);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for handle in handles {
+            (handle, ranges.get(handle)).hash(&mut hasher);
+        }
+        // (Never 0 or u64::MAX: the renderers' "nothing uploaded yet".)
+        let version = hasher.finish().clamp(1, u64::MAX - 1);
+        let mut packed = self.packed.lock().unwrap();
+        if packed.0 != version {
+            *packed = (version, std::sync::Arc::new(points));
+        }
+        ranges
     }
 }
 
@@ -1789,7 +1888,9 @@ pub struct PolychromeSprite {
     /// The kind of color transform put on the sample (`ColorTransform::kind`: 0 none) and its coefficients (K0119 stage 3).
     pub color_kind: u32,
     pub color_params: [f32; 16],
-    pub color_pad: u32,
+    /// The outline the picture is cut to, as the window's `ShapeCache` names it (0: none); the scene's table gives `shape_start` and `shape_count` from it when it is finished.
+    /// Padding to the renderers (this word was `color_pad`: modified by ibis inc., K0119 T23b).
+    pub shape_handle: u32,
     /// The outline a picture is cut to: where its points start in the shape table (`Scene::shape_table`) and how many there are; 0 points: none (K0119 B).
     pub shape_start: u32,
     pub shape_count: u32,

@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-07, K0119 T23b): a picture's sprite names its outline by the window's handle (`ShapeCache`); each frame's scene has its own table of the outlines it draws.
 // Modified by ibis inc. for ibisOffice (2026-12-06, GitHub issue #365): a picture's color transform's `transparency` multiplies its sprite's opacity (`paint_image_soft`).
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): a renderer that could not make an offscreen texture says so (`take_offscreen_failure`), and the window paints its offscreens in place from then on.
 // Modified by ibis inc. for ibisOffice (2026-12-02): a mouse release is dispatched as if the pointer were there (`pointer_away` is for the hover only).
@@ -34,7 +35,7 @@ use crate::{
     ColorTransform, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
     Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
     RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
-    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, SceneSnapshot, ShapeOutline, ShapeTable, Shadow,
+    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, SceneSnapshot, ShapeCache, ShapeOutline, ShapeTable, Shadow,
     SharedString, Size, StrikethroughStyle, Style, SubpixelSprite, SubscriberSet, Subscription,
     SystemWindowTab, SystemWindowTabController, TabStopMap, TaffyLayoutEngine, Task,
     TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
@@ -1199,8 +1200,8 @@ pub struct Window {
     paint_record: Option<Vec<PaintRecord>>,
     /// Recording only: the painted commands are recorded, not drawn (see
     /// `record_paints_only`).
-    /// The outlines pictures are cut to (see [`ShapeOutline`]), shared with the scenes.
-    shape_table: Arc<ShapeTable>,
+    /// The outlines pictures are cut to (see [`ShapeOutline`]), by handle; each frame's scene makes its table of them (modified by ibis inc., K0119 T23b).
+    shape_table: Arc<ShapeCache>,
     paint_record_only: bool,
     prewarm_glyph_variants: bool,
     cached_offscreens: FxHashMap<crate::OffscreenId, (u64, f32)>,
@@ -2076,7 +2077,7 @@ impl Window {
 
         platform_window.map_window().unwrap();
 
-        let shape_table = Arc::new(ShapeTable::default());
+        let shape_table = Arc::new(ShapeCache::default());
         Ok(Window {
             handle,
             invalidator,
@@ -2118,12 +2119,12 @@ impl Window {
             focused_text_input_active: false,
             rendered_frame: {
                 let mut frame = Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone()));
-                frame.scene.shape_table = shape_table.clone();
+                frame.scene.shape_table = Arc::new(ShapeTable::new(shape_table.clone()));
                 frame
             },
             next_frame: {
                 let mut frame = Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone()));
-                frame.scene.shape_table = shape_table.clone();
+                frame.scene.shape_table = Arc::new(ShapeTable::new(shape_table.clone()));
                 frame
             },
             next_frame_callbacks,
@@ -5198,7 +5199,7 @@ impl Window {
                 uv_height: 1.0,
                 color_kind: 0,
                 color_params: [0.0; 16],
-                color_pad: 0,
+                shape_handle: 0,
                 shape_start: 0,
                 shape_count: 0,
                 soft_shift: 0.0,
@@ -5523,7 +5524,7 @@ impl Window {
             .scale(self.scale_factor());
         let opacity = self.element_opacity() * color.opacity_after();
 
-        let shape = outline.and_then(|o| self.shape_table.insert(o)).unwrap_or((0, 0));
+        let shape_handle = outline.map_or(0, |o| self.shape_table.insert(o));
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
             flip: (flip_h as u32) | ((flip_v as u32) << 1) | ((elliptical as u32) << 2),
@@ -5541,9 +5542,9 @@ impl Window {
             uv_height: uv[3],
             color_kind: color.kind,
             color_params: color.params,
-            color_pad: 0,
-            shape_start: shape.0,
-            shape_count: shape.1,
+            shape_handle,
+            shape_start: 0,
+            shape_count: 0,
             soft_shift: soft_edge.map_or(0.0, |s| s.0.0 * self.scale_factor()),
             soft_sigma: soft_edge.map_or(0.0, |s| s.1.0 * self.scale_factor()),
         });
