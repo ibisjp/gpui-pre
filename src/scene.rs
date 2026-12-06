@@ -1344,7 +1344,9 @@ impl From<SubpixelSprite> for Primitive {
 /// * kind 0: none.
 /// * kind 3: a CMYK press's look (`cmyk`): `params[0]` black generation, `params[1]` ink limit, `params[2..5]` the paper, `params[5]` the lightest black.
 /// * kind 2: an opacity from the color. `params[0..3]` weights the red, green and blue, `params[3]` is added; the sum, kept between 0 and 1, multiplies the alpha (the
-///   colors are left as they are, as the sprite's own opacity leaves them). A transparent color and an opacity are of this kind (K0119).
+///   colors are left as they are, as the sprite's own opacity leaves them); `params[4]` is a transparency after it: the alpha is multiplied by 1 - `params[4]` too (0, none,
+///   as every kind 2 had before; a transparent color with an opacity is one transform: ibisOffice #365, modified by ibis inc.). A transparent color and an opacity are of
+///   this kind (K0119).
 /// * kind 1: a matrix. `params[0..9]` is a 3 x 3 matrix (rows), `params[9..12]` the offset, both on the color (red, green, blue in 0..1; the
 ///   alpha is kept): out = clamp(M * rgb + offset, 0, 1). The picture's colors are straight (not multiplied by its alpha: the pipelines of the three
 ///   renderers blend with the source's alpha, and the wgpu shader multiplies where its target wants premultiplied colors), so the offset is not scaled by the alpha.
@@ -1387,6 +1389,16 @@ impl ColorTransform {
         let mut params = [0.0; 16];
         params[3] = opacity;
         Self { kind: 2, params }
+    }
+
+    /// An opacity from the color (kind 2) whose pixels are then made `opacity` (0 to 1) as opaque again: one transform for a transparent color and an opacity (ibisOffice #365).
+    /// `None` for another kind.
+    pub fn with_opacity(self, opacity: f32) -> Option<Self> {
+        let mut out = self;
+        (self.kind == 2).then(|| {
+            out.params[4] = 1.0 - (1.0 - self.params[4]) * opacity.clamp(0.0, 1.0);
+            out
+        })
     }
 
     /// A CMYK press's look of the colors (K0124): each color is split into cyan, magenta, yellow and black (the black is `black_generation` of the gray part: 0 to 1), the
@@ -1439,7 +1451,7 @@ impl ColorTransform {
             }
             2 => {
                 // An opacity from the color: the alpha is multiplied, the colors are as they are.
-                let m = (p[0] * r + p[1] * g + p[2] * b + p[3]).clamp(0.0, 1.0);
+                let m = (p[0] * r + p[1] * g + p[2] * b + p[3]).clamp(0.0, 1.0) * (1.0 - p[4]);
                 [r, g, b, a * m]
             }
             3 => {
