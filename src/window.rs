@@ -2831,6 +2831,11 @@ impl Window {
         self.platform_window.resize(size);
     }
 
+    /// Move the window so that its top left is at `origin`, keeping its size (modified by ibis inc., 2026-12-07: K0191).
+    pub fn move_to(&mut self, origin: Point<Pixels>) {
+        self.platform_window.move_to(origin);
+    }
+
     /// Returns whether or not the window is currently fullscreen
     pub fn is_fullscreen(&self) -> bool {
         self.platform_window.is_fullscreen()

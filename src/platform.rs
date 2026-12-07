@@ -921,6 +921,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     fn resize(&mut self, size: Size<Pixels>);
+    /// Move the window so that its top left is at `origin` (the same coordinates as `bounds().origin`), keeping its size. Added by ibis inc. (2026-12-07, K0191): a window of the start view that becomes a document is moved
+    /// into the work area. A platform where the program cannot place a window (Wayland, the browser) does nothing.
+    fn move_to(&mut self, origin: Point<Pixels>);
     fn scale_factor(&self) -> f32;
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
