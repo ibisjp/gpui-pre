@@ -1,5 +1,6 @@
 // Added by ibis inc. for ibisOffice (2026-11-29, issue #323): the one record of the graphics memory the platform layers take and give back.
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `fail_offscreen_textures`, a test's switch that makes the renderers refuse the textures of offscreen passes.
+// Modified by ibis inc. for ibisOffice (2026-12-07, GitHub issue #401 H2): `made` and `destroyed`, the count of the GPU buffers and textures a renderer makes and destroys by its label, so a test sees one that is let go without `destroy()` (the browser's WebGPU keeps those until its garbage collection).
 // Modified by ibis inc. for ibisOffice (2026-12-03): `#[allow(deprecated)]` on the two `fetch_update` uses (the newest toolchain renames it to `try_update`; the stable one has only the old name).
 //! A record of the graphics memory the application holds, by kind: the platform layers (the sprite atlases, the offscreen passes, the vertex buffers, the
 //! back buffer) say what they take with [`lease`] and give it back by dropping the [`Lease`]. This module only counts; the policy (the limit, what to drop
@@ -152,6 +153,55 @@ impl Drop for Lease {
     fn drop(&mut self) {
         BYTES[self.kind as usize].fetch_sub(self.bytes, Ordering::Relaxed);
     }
+}
+
+// Modified by ibis inc. (2026-12-07, GitHub issue #401 H2): the GPU objects a renderer makes and destroys, by its label.
+static OBJECTS: std::sync::Mutex<Vec<(&'static str, ObjectCount)>> = std::sync::Mutex::new(Vec::new());
+
+/// How many GPU objects of one label a renderer made and destroyed, and their bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ObjectCount {
+    /// How many were made.
+    pub made: u64,
+    /// Their bytes.
+    pub made_bytes: u64,
+    /// How many were destroyed.
+    pub destroyed: u64,
+    /// Their bytes.
+    pub destroyed_bytes: u64,
+}
+
+fn count_object(label: &'static str, change: impl FnOnce(&mut ObjectCount)) {
+    let mut objects = OBJECTS.lock().unwrap_or_else(|e| e.into_inner());
+    match objects.iter_mut().find(|(l, _)| *l == label) {
+        Some((_, count)) => change(count),
+        None => {
+            let mut count = ObjectCount::default();
+            change(&mut count);
+            objects.push((label, count));
+        }
+    }
+}
+
+/// A renderer made a GPU buffer or texture of `bytes` under `label`.
+pub fn made(label: &'static str, bytes: u64) {
+    count_object(label, |c| {
+        c.made += 1;
+        c.made_bytes += bytes;
+    });
+}
+
+/// A renderer destroyed (`destroy()`) a GPU buffer or texture of `bytes` under `label`.
+pub fn destroyed(label: &'static str, bytes: u64) {
+    count_object(label, |c| {
+        c.destroyed += 1;
+        c.destroyed_bytes += bytes;
+    });
+}
+
+/// The GPU objects made and destroyed so far, by label.
+pub fn objects() -> Vec<(&'static str, ObjectCount)> {
+    OBJECTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[cfg(test)]
