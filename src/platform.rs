@@ -1945,6 +1945,11 @@ impl PlatformInputHandler {
             .flatten()
     }
 
+    /// ibis inc. (K0208): the handler's marked range, asked with the window at hand (`Window::marked_text_range`).
+    pub fn marked_text_range_in(&mut self, window: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        self.handler.marked_text_range(window, cx)
+    }
+
     #[allow(dead_code)]
     pub fn accepts_text_input(&mut self, window: &mut Window, cx: &mut App) -> bool {
         // ibis inc. (ibisOffice K0153 item 1): the press that has just closed a popup is no press for a field: the soft keyboard is not asked for by it (`Window::popup_press_swallowed`).

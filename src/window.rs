@@ -6632,6 +6632,15 @@ impl Window {
         Some(accepted)
     }
 
+    /// ibis inc. (K0208): the range the window's text input handler (the focused field's) has marked, the text an input method is composing and has not settled; `None` when no field has
+    /// the focus or nothing is composed. The keys that are an input method's while it composes (⌃K, ⌃J, ⌃F... of the Japanese input method on a Mac) are asked about before they are taken.
+    pub fn marked_text_range(&mut self, cx: &mut App) -> Option<std::ops::Range<usize>> {
+        let mut handler = self.platform_window.take_input_handler()?;
+        let range = handler.marked_text_range_in(self, cx);
+        self.platform_window.set_input_handler(handler);
+        range
+    }
+
     /// ibis inc. (mobile batch 2 item 8, for the scenarios): a tooltip is shown now.
     pub fn tooltip_shown(&self) -> bool {
         self.tooltip_bounds.is_some()
