@@ -1,4 +1,5 @@
 // Modified by ibis inc. for ibisOffice (2026-09-28): rendered SVGs get `bleed_into_transparent`.
+// Modified by ibis inc. for ibisOffice (2026-12-09): the tests use the fonts ibisOffice bundles (IBM Plex Sans, Noto Sans Hebrew) instead of zed's assets/ (not in this tree; Lilex is not bundled).
 // Modified by ibis inc. for ibisOffice (2026-12-02): `ParsedSvg::size` (the SVG's own size, for a picture rasterized at the size it is shown at: ibisOffice #323).
 use crate::{
     AssetSource, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
@@ -372,9 +373,10 @@ mod tests {
     use super::*;
     use usvg::fontdb::{Database, Family, Query};
 
-    const IBM_PLEX_REGULAR: &[u8] =
-        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
-    const LILEX_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
+    // The fonts ibisOffice bundles (the repository root is three levels up from this file); zed's `assets/fonts` is not in this tree.
+    const IBM_PLEX_REGULAR: &[u8] = include_bytes!("../../../crates/ibis-office-app/fonts/IBMPlexSans-Regular.ttf");
+    /// Stands in for zed's Lilex (not bundled): a second font in the same chunk, with letters IBM Plex Sans does not have.
+    const SECOND_REGULAR: &[u8] = include_bytes!("../../../crates/ibis-office-app/fonts/noto/hebrew/NotoSansHebrew-Regular.ttf");
 
     #[test]
     fn renders_parsed_svg_at_requested_size() -> Result<()> {
@@ -407,7 +409,7 @@ mod tests {
     fn db_with_bundled_fonts() -> Database {
         let mut db = Database::new();
         db.load_font_data(IBM_PLEX_REGULAR.to_vec());
-        db.load_font_data(LILEX_REGULAR.to_vec());
+        db.load_font_data(SECOND_REGULAR.to_vec());
         db
     }
 
@@ -415,7 +417,7 @@ mod tests {
     fn text_with_split_glyph_clusters_in_mixed_fonts_does_not_panic() {
         let mut db = Database::new();
         db.load_font_data(IBM_PLEX_REGULAR.to_vec());
-        db.load_font_data(LILEX_REGULAR.to_vec());
+        db.load_font_data(SECOND_REGULAR.to_vec());
         let options = usvg::Options {
             fontdb: std::sync::Arc::new(db),
             ..Default::default()
@@ -427,7 +429,7 @@ mod tests {
         // chunk must use two different fonts so the buggy merge path runs.
         let zalgo = "e\u{0301}\u{0302}\u{0303}\u{0304}\u{0306}\u{0307}\u{0308}\u{030a}";
         let svg = format!(
-            r#"<svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg"><text font-family="Lilex" font-size="32">{zalgo}<tspan font-family="IBM Plex Sans">{zalgo}</tspan></text></svg>"#
+            r#"<svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg"><text font-family="Noto Sans Hebrew" font-size="32">{zalgo}<tspan font-family="IBM Plex Sans">{zalgo}</tspan></text></svg>"#
         );
 
         // Before the fix this aborts via panic with a message like
@@ -481,6 +483,10 @@ mod tests {
         ];
 
         for family in families {
+            // The monospace fallback is Lilex, which ibisOffice does not bundle: it stays unresolved here.
+            if family == Family::Monospace {
+                continue;
+            }
             let query = Query {
                 families: &[family],
                 ..Default::default()
@@ -504,22 +510,24 @@ mod tests {
                 style: usvg::fontdb::Style::Normal,
             })
             .unwrap();
-        let lilex = db
+        let second = db
             .query(&usvg::fontdb::Query {
-                families: &[usvg::fontdb::Family::Name("Lilex")],
+                families: &[usvg::fontdb::Family::Name("Noto Sans Hebrew")],
                 weight: usvg::fontdb::Weight(400),
                 stretch: usvg::fontdb::Stretch::Normal,
                 style: usvg::fontdb::Style::Normal,
             })
             .unwrap();
-        let selected = select_emoji_font('│', &[], &db, &["IBM Plex Sans", "Lilex"]).unwrap();
+        // A Hebrew letter: IBM Plex Sans has no glyph for it, the second font has.
+        let selected = select_emoji_font('\u{05d0}', &[], &db, &["IBM Plex Sans", "Noto Sans Hebrew"]).unwrap();
 
-        assert_eq!(selected, lilex);
-        assert!(!font_has_char(&db, ibm_plex_sans, '│'));
-        assert!(font_has_char(&db, selected, '│'));
+        assert_eq!(selected, second);
+        assert!(!font_has_char(&db, ibm_plex_sans, '\u{05d0}'));
+        assert!(font_has_char(&db, selected, '\u{05d0}'));
     }
 
     #[test]
+    #[ignore = "needs zed's Lilex, which ibisOffice does not bundle"]
     fn fix_generic_font_families_monospace_resolves_to_lilex() {
         let mut db = db_with_bundled_fonts();
         fix_generic_font_families(&mut db);
