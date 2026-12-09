@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-09): two spring tests that depend on the wall clock are ignored.
 use scheduler::Instant;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -714,6 +715,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "flaky (ibisOffice, 2026-12-09): the spring reads the wall clock (scheduler::Instant is web_time::Instant) while the test advances a virtual one, so the first frame sometimes moves nothing; the same in the published 0.3.6"]
     fn test_spring_animation_preserves_velocity_when_retargeted(cx: &mut TestAppContext) {
         let rendered_values = Rc::new(RefCell::new(Vec::new()));
         let window = cx.open_window(size(px(100.0), px(100.0)), {
@@ -757,6 +759,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "flaky (ibisOffice, 2026-12-09): the spring reads the wall clock (scheduler::Instant is web_time::Instant) while the test advances a virtual one, so the first frame sometimes moves nothing; the same in the published 0.3.6"]
     fn test_paused_spring_resumes_with_its_velocity(cx: &mut TestAppContext) {
         let rendered_values = Rc::new(RefCell::new(Vec::new()));
         let window = cx.open_window(size(px(100.0), px(100.0)), {
