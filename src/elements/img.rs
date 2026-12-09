@@ -896,14 +896,16 @@ mod tests {
                 .into_any_element()
         });
 
-        let (rendered_bounds, rendered_tile_bounds, scale_factor) = window.update(|window, _| {
+        // Modified by ibis inc. for ibisOffice (2026-12-09): the part of the picture that shows is no longer a sub-tile of the atlas (45651b1) but a rectangle of the whole tile
+        // in the sprite (uv_left, uv_top, uv_width, uv_height, in 0..1), so the test reads that instead of the tile's bounds.
+        let (rendered_bounds, rendered_tile_bounds, uv, scale_factor) = window.update(|window, _| {
             let sprite = window
                 .rendered_frame
                 .scene
                 .polychrome_sprites
                 .last()
                 .expect("cover image should paint a sprite");
-            (sprite.bounds, sprite.tile.bounds, window.scale_factor())
+            (sprite.bounds, sprite.tile.bounds, (sprite.uv_left, sprite.uv_top, sprite.uv_width, sprite.uv_height), window.scale_factor())
         });
         assert_eq!(
             rendered_bounds,
@@ -912,15 +914,10 @@ mod tests {
                 size: size(px(100.).scale(scale_factor), px(100.).scale(scale_factor)),
             }
         );
-        assert_eq!(
-            (
-                rendered_tile_bounds.origin.x.0 - full_tile_bounds.origin.x.0,
-                rendered_tile_bounds.origin.y.0 - full_tile_bounds.origin.y.0,
-                rendered_tile_bounds.size.width.0,
-                rendered_tile_bounds.size.height.0,
-            ),
-            (50, 0, 100, 100),
-        );
+        assert_eq!(rendered_tile_bounds, full_tile_bounds, "the tile is whole, not cut");
+        // A 200 x 100 picture covering a square shows its middle half: a quarter of the width in from the left.
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        assert!(close(uv.0, 0.25) && close(uv.1, 0.) && close(uv.2, 0.5) && close(uv.3, 1.), "uv {uv:?}");
     }
 
     #[gpui::test]
