@@ -2065,40 +2065,26 @@ mod tests {
         assert!(recognized.is_empty(), "cancelled tap must not click");
     }
 
+    // Modified by ibis inc. for ibisOffice (2026-12-09): since K0065 a second finger no longer is ignored (it starts a two-finger scroll, `begin_two_fingers`); what
+    // is ignored is a third finger while two scroll.
     #[test]
-    fn concurrent_touches_are_ignored_while_one_is_active() {
+    fn a_third_finger_is_ignored_while_two_fingers_scroll() {
         let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
         let now = Instant::now();
 
-        recognizer.handle_event_at(
-            &touch_event(TouchId(1), TouchPhase::Started, 100., 100.),
-            now,
-        );
-        let recognized = recognizer.handle_event_at(
-            &touch_event(TouchId(2), TouchPhase::Started, 200., 200.),
-            now + Duration::from_millis(8),
-        );
-        assert!(recognized.is_empty());
-        let recognized = recognizer.handle_event_at(
-            &touch_event(TouchId(2), TouchPhase::Moved, 200., 300.),
-            now + Duration::from_millis(16),
-        );
-        assert!(recognized.is_empty());
-        let recognized = recognizer.handle_event_at(
-            &touch_event(TouchId(2), TouchPhase::Ended, 200., 300.),
-            now + Duration::from_millis(24),
-        );
-        assert!(recognized.is_empty());
-
-        // The first touch still resolves normally.
-        let recognized = recognizer.handle_event_at(
-            &touch_event(TouchId(1), TouchPhase::Moved, 100., 150.),
-            now + Duration::from_millis(32),
-        );
+        recognizer.handle_event_at(&touch_event(TouchId(1), TouchPhase::Started, 100., 100.), now);
+        let began = recognizer.handle_event_at(&touch_event(TouchId(2), TouchPhase::Started, 200., 200.), now + Duration::from_millis(8));
+        assert!(matches!(began[0], RecognizedTouchGesture::FirstFingerTaken(_)), "the second finger takes the first one's gesture back: {began:?}");
+        for (phase, at) in [(TouchPhase::Started, 16), (TouchPhase::Moved, 24), (TouchPhase::Ended, 32)] {
+            let recognized = recognizer.handle_event_at(&touch_event(TouchId(3), phase, 300., 300. + at as f32), now + Duration::from_millis(at));
+            assert!(recognized.is_empty(), "a third finger ({phase:?}) is not a gesture: {recognized:?}");
+        }
+        // The two fingers still scroll.
+        let recognized = recognizer.handle_event_at(&touch_event(TouchId(1), TouchPhase::Moved, 100., 110.), now + Duration::from_millis(40));
         let [RecognizedTouchGesture::Scroll(scroll)] = recognized.as_slice() else {
             panic!("expected scroll, got {recognized:?}");
         };
-        assert_eq!(scroll.touch_phase, TouchPhase::Started);
+        assert_eq!(scroll.touch_fingers, 2);
     }
 
     #[test]
