@@ -316,6 +316,9 @@ pub trait Platform: 'static {
 
     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap);
     fn perform_dock_menu_action(&self, _action: usize) {}
+    /// Called each time the system is about to show the Dock icon's menu (macOS: `applicationDockMenu:`), so that the app makes its items then (`App::on_will_open_dock_menu`).
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (modified by ibis inc., K0210). The other platforms have no such hook: nothing.
+    fn on_will_open_dock_menu(&self, _callback: Box<dyn FnMut()>) {}
     fn add_recent_document(&self, _path: &Path) {}
     fn update_jump_list(
         &self,

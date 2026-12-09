@@ -2592,6 +2592,17 @@ impl App {
         self.platform.set_dock_menu(menus, &self.keymap.borrow())
     }
 
+    /// `callback` runs each time the system is about to show the Dock icon's menu (macOS), where the app calls `set_dock_menu` with the items it has now (K0210: the open windows).
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (modified by ibis inc.). Other platforms never call it.
+    pub fn on_will_open_dock_menu(&self, mut callback: impl FnMut(&mut App) + 'static) {
+        let cx = self.to_async();
+        self.platform.on_will_open_dock_menu(Box::new(move || {
+            if let Some(app) = cx.app.upgrade() {
+                app.borrow_mut().update(|cx| callback(cx));
+            }
+        }));
+    }
+
     /// Performs the action associated with the given dock menu item, only used on Windows for now.
     pub fn perform_dock_menu_action(&self, action: usize) {
         self.platform.perform_dock_menu_action(action);
