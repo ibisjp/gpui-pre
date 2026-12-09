@@ -1431,6 +1431,7 @@ dependencies = [
  "image",
  "inventory",
  "itertools 0.14.0",
+ "jpeg-decoder",
  "log",
  "lyon",
  "num_cpus",
@@ -1441,6 +1442,7 @@ dependencies = [
  "parking",
  "parking_lot",
  "pin-project",
+ "png 0.18.0",
  "pollster 0.4.0",
  "postage",
  "profiling",
@@ -2003,6 +2005,12 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "js-sys"
@@ -5119,3 +5127,27 @@ checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
  "zune-core",
 ]
+
+[[patch.unused]]
+name = "gpui-pre-apple"
+version = "0.3.6"
+
+[[patch.unused]]
+name = "gpui-pre-linux"
+version = "0.3.6"
+
+[[patch.unused]]
+name = "gpui-pre-macos"
+version = "0.3.6"
+
+[[patch.unused]]
+name = "gpui-pre-web"
+version = "0.3.6"
+
+[[patch.unused]]
+name = "gpui-pre-wgpu"
+version = "0.3.6"
+
+[[patch.unused]]
+name = "gpui-pre-windows"
+version = "0.3.6"

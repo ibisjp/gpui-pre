@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-09): the tests get a test-only `handle_event` back (5314751 removed it from the recognizer, the tests still called it).
 // Modified by ibis inc. for ibisOffice (2026-12-03): the clock-reading `handle_event` and `tick_momentum` (nobody called them; the window gives its own `now`) are removed (no warnings).
 // Modified by ibis inc. for ibisOffice (2026-12-03, K0153 item 4): the comment of the two-finger coast test says the distance at the new rate (0.996).
 //! Touch gesture recognition vocabulary.
@@ -1383,6 +1384,13 @@ fn quadratic_velocity_at_newest(times: &[f64], values: &[f64]) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    // Added by ibis inc. (2026-12-09): `handle_event` (it read the clock) was removed from the recognizer in 5314751, but these tests still call it.
+    impl TouchGestureRecognizer {
+        fn handle_event(&mut self, event: &TouchEvent) -> SmallVec<[RecognizedTouchGesture; 2]> {
+            self.handle_event_at(event, Instant::now())
+        }
+    }
+
     use super::*;
     use crate::point;
 
