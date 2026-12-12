@@ -2647,15 +2647,28 @@ pub enum TextRenderingMode {
     Grayscale,
 }
 
+/// A named file filter item of the open dialog's drop-down (see [`PathPromptOptions::filters`]).
+/// Empty `extensions` represents "All files (`*.*`)" (no extension filter).
+/// (Modified by ibis inc.: added, K0189 D2-A.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathFilter {
+    /// Display label in the OS file dialog's filter drop-down (localized by the caller).
+    pub label: SharedString,
+    /// Extensions without leading dot (e.g. `"odt"`). Empty means any file (`*.*`).
+    pub extensions: Vec<String>,
+}
+
 /// The options that can be configured for a file dialog prompt
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PathPromptOptions {
     /// Should the prompt allow files to be selected?
     pub files: bool,
     /// Should the prompt allow directories to be selected?
     pub directories: bool,
-    /// The extensions (without the dot, e.g. `"csv"`) of the files that can be picked; other files are filtered out or greyed out by the dialog. Empty: any file. (Modified by ibis inc.: added.)
-    pub extensions: Vec<String>,
+    /// Named file filter choices for the open dialog's drop-down (first item is selected by default;
+    /// empty `extensions` means "All files (`*.*`)"; empty `filters` allows any file without a drop-down).
+    /// (Modified by ibis inc.: replaced flat `extensions` with structured `filters`, K0189 D2-A.)
+    pub filters: Vec<PathFilter>,
     /// Should the prompt allow multiple files to be selected?
     pub multiple: bool,
     /// The prompt to show to a user when selecting a path

@@ -1,4 +1,5 @@
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `capture_screenshot` draws the frame again when the renderer could not make an offscreen texture.
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0189 T4/T5/T14/T15): expose `did_prompt_for_paths` and `simulate_path_prompt_response` on `HeadlessAppContext`.
 //! Cross-platform headless app context for tests that need real text shaping.
 //!
 //! This replaces the macOS-only `HeadlessMetalAppContext` with a platform-neutral
@@ -11,14 +12,14 @@
 
 use crate::{
     AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetSource, BackgroundExecutor, Bounds,
-    Context, Entity, EntityId, ForegroundExecutor, Global, Pixels, PlatformHeadlessRenderer,
-    PlatformTextSystem, Render, Reservation, Size, Task, TestDispatcher, TestPlatform, TextSystem,
-    Window, WindowBounds, WindowHandle, WindowOptions,
+    Context, Entity, EntityId, ForegroundExecutor, Global, PathPromptOptions, Pixels,
+    PlatformHeadlessRenderer, PlatformTextSystem, Render, Reservation, Size, Task, TestDispatcher,
+    TestPlatform, TextSystem, Window, WindowBounds, WindowHandle, WindowOptions,
     app::{GpuiBorrow, GpuiMode},
 };
 use anyhow::Result;
 use image::RgbaImage;
-use std::{future::Future, rc::Rc, sync::Arc, time::Duration};
+use std::{future::Future, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 /// A cross-platform headless app context for tests that need real text shaping.
 ///
@@ -45,6 +46,7 @@ pub struct HeadlessAppContext {
     pub foreground_executor: ForegroundExecutor,
     dispatcher: TestDispatcher,
     text_system: Arc<TextSystem>,
+    test_platform: Rc<TestPlatform>,
 }
 
 impl HeadlessAppContext {
@@ -89,7 +91,7 @@ impl HeadlessAppContext {
 
         let text_system = Arc::new(TextSystem::new(platform_text_system));
         let http_client = http_client::FakeHttpClient::with_404_response();
-        let app = App::new_app(platform, asset_source, http_client);
+        let app = App::new_app(platform.clone(), asset_source, http_client);
         app.borrow_mut().mode = GpuiMode::test();
 
         Self {
@@ -98,7 +100,21 @@ impl HeadlessAppContext {
             foreground_executor,
             dispatcher,
             text_system,
+            test_platform: platform,
         }
+    }
+
+    /// Returns whether a `prompt_for_paths` ("Open") dialog is awaiting a response.
+    pub fn did_prompt_for_paths(&self) -> bool {
+        self.test_platform.did_prompt_for_paths()
+    }
+
+    /// Simulates responding to a `prompt_for_paths` ("Open") dialog and lets tests inspect its options.
+    pub fn simulate_path_prompt_response(
+        &self,
+        select_paths: impl FnOnce(&PathPromptOptions) -> Option<Vec<PathBuf>>,
+    ) {
+        self.test_platform.simulate_path_prompt_response(select_paths);
     }
 
     /// Opens a window for headless rendering.

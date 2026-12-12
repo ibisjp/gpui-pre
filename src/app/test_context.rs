@@ -1389,9 +1389,10 @@ mod tests {
         assert!(!cx.did_prompt_for_paths());
 
         let receiver = cx.update(|cx| {
+            // Modified by ibis inc.: K0189 D2-A (`filters` replaces flat `extensions`).
             cx.prompt_for_paths(PathPromptOptions {
                 files: false,
-                directories: true, extensions: Vec::new(),
+                directories: true, filters: Vec::new(),
                 multiple: true,
                 prompt: None,
             })
@@ -1417,7 +1418,7 @@ mod tests {
         let receiver = cx.update(|cx| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: true,
-                directories: false, extensions: Vec::new(),
+                directories: false, filters: Vec::new(),
                 multiple: false,
                 prompt: None,
             })
