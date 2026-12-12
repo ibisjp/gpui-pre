@@ -7547,9 +7547,49 @@ impl Window {
         self.platform_window.toggle_simple_fullscreen();
     }
 
-    /// Ends the input method's composition session (the app has taken the composing text in already). Modified by ibis inc. for ibisOffice (2026-11-14).
-    pub fn discard_marked_text(&self) {
-        self.platform_window.discard_marked_text();
+    /// Asks the OS input method to complete the active composition via its official API before focus moves.
+    /// Returns `Some(text)` if the OS emitted the committed string synchronously during the call.
+    /// Modified by ibis inc. for ibisOffice (2026-12-13, K0168).
+    pub fn complete_ime_composition(&self) -> Option<String> {
+        self.platform_window.complete_ime_composition()
+    }
+
+    /// Test helper (K0168): returns how many times `complete_ime_composition` was called on this `TestWindow`.
+    /// Modified by ibis inc. for ibisOffice (2026-12-13, K0168).
+    #[cfg(any(test, feature = "headless-app", feature = "bench-support"))]
+    pub fn test_ime_complete_count(&mut self) -> usize {
+        self.platform_window
+            .as_test()
+            .map_or(0, |tw| tw.ime_complete_count())
+    }
+
+    /// Test helper (K0168): resets the `complete_ime_composition` call counter on this `TestWindow`.
+    /// Modified by ibis inc. for ibisOffice (2026-12-13, K0168).
+    #[cfg(any(test, feature = "headless-app", feature = "bench-support"))]
+    pub fn test_reset_ime_complete_count(&mut self) {
+        if let Some(tw) = self.platform_window.as_test() {
+            tw.reset_ime_complete_count();
+        }
+    }
+
+    /// Test helper (K0168): installs a fake OS IME responder invoked when `complete_ime_composition` is called.
+    /// Modified by ibis inc. for ibisOffice (2026-12-13, K0168).
+    #[cfg(any(test, feature = "headless-app", feature = "bench-support"))]
+    pub fn test_set_ime_complete_responder(
+        &mut self,
+        responder: Option<Box<dyn FnMut() -> Option<String>>>,
+    ) {
+        if let Some(tw) = self.platform_window.as_test() {
+            tw.set_ime_complete_responder(responder);
+        }
+    }
+
+    /// Test helper (K0168): simulates the OS window gaining or losing active status.
+    /// Modified by ibis inc. for ibisOffice (2026-12-13, K0168).
+    #[cfg(any(test, feature = "headless-app", feature = "bench-support"))]
+    pub fn test_simulate_active_status_change(&mut self, active: bool) {
+        self.active.set(active);
+        self.refresh();
     }
 
     /// Updates the IME panel position suggestions for languages like japanese, chinese.

@@ -3,7 +3,7 @@
 // Modified by ibis inc. for ibisOffice (2026-09-29): added `PlatformTextSystem::font_data`.
 // Modified by ibis inc. for ibisOffice (2026-10-20): added `PlatformTextSystem::synthetic_style`.
 // Modified by ibis inc. for ibisOffice (2026-10-28): added `PlatformTextSystem::font_variations`.
-// Modified by ibis inc. for ibisOffice (2026-11-14): added `PlatformWindow::discard_marked_text`.
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0168): replaced `discard_marked_text` with `PlatformWindow::complete_ime_composition`.
 // Modified by ibis inc. for ibisOffice (2026-11-29): `Image::bytes` is shared (`Arc<[u8]>`) and `Image::from_shared` takes bytes without copying (issue #323).
 mod app_menu;
 mod keyboard;
@@ -1061,9 +1061,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
-    /// Ends the input method's composition session without a callback to the input handler (macOS: `discardMarkedText`), for when
-    /// the app has already taken the composing text in and moved on (another cell was chosen). A no-op where there is nothing to do.
-    fn discard_marked_text(&self) {}
+    /// Modified by ibis inc. for ibisOffice (2026-12-13, K0168): asks the OS input method to complete
+    /// the active composition via its official API before focus moves (Windows: `ImmNotifyIME` with
+    /// `CPS_COMPLETE`, macOS: `NSTextInputContext::discardMarkedText`, Linux: XIM `ResetIc` / Wayland
+    /// `zwp_text_input_v3` reset). Returns `Some(text)` if the OS delivered a committed string
+    /// synchronously during the call, or `None` for async / cancel-only / no-op platforms.
+    fn complete_ime_composition(&self) -> Option<String> {
+        None
+    }
 
     // Mobile platform methods.
 

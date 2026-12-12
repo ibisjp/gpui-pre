@@ -1,5 +1,6 @@
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `take_offscreen_failure` from the headless renderer.
 // Modified by ibis inc. for ibisOffice (2026-12-12, K0233 T14): track `is_maximized` in `TestWindow` (`zoom`, `is_maximized`, `window_bounds`, `minimize`).
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0168): track `complete_ime_composition` calls and optional fake OS responder on `TestWindow`.
 use crate::{
     AnyWindowHandle, Bounds, DevicePixels, DispatchEventResult, GpuSpecs, HeadlessAtlas, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler,
@@ -59,6 +60,8 @@ pub(crate) struct TestWindowState {
     appearance: WindowAppearance,
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
+    ime_complete_count: usize,
+    ime_complete_responder: Option<Box<dyn FnMut() -> Option<String>>>,
 }
 
 #[derive(Clone)]
@@ -134,6 +137,8 @@ impl TestWindow {
             appearance: WindowAppearance::Light,
             external_drag_files: Vec::new(),
             start_external_drag_result: false,
+            ime_complete_count: 0,
+            ime_complete_responder: None,
         })))
     }
     pub fn simulate_scheduled_frame(&self) -> bool {
@@ -290,6 +295,21 @@ impl TestWindow {
 
     pub fn set_start_external_drag_result(&self, result: bool) {
         self.0.lock().start_external_drag_result = result;
+    }
+
+    pub fn ime_complete_count(&self) -> usize {
+        self.0.lock().ime_complete_count
+    }
+
+    pub fn reset_ime_complete_count(&self) {
+        self.0.lock().ime_complete_count = 0;
+    }
+
+    pub fn set_ime_complete_responder(
+        &self,
+        responder: Option<Box<dyn FnMut() -> Option<String>>>,
+    ) {
+        self.0.lock().ime_complete_responder = responder;
     }
 }
 
@@ -606,6 +626,17 @@ impl PlatformWindow for TestWindow {
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
+
+    fn complete_ime_composition(&self) -> Option<String> {
+        let mut responder = {
+            let mut state = self.0.lock();
+            state.ime_complete_count += 1;
+            state.ime_complete_responder.take()
+        };
+        let result = responder.as_mut().and_then(|f| f());
+        self.0.lock().ime_complete_responder = responder;
+        result
+    }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         None
