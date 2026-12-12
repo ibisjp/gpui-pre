@@ -2,6 +2,7 @@
 // functions, for every platform with a touch screen. Not part of upstream gpui-pre; Apache-2.0.
 // Modified by ibis inc. for ibisOffice (2026-12-03): documentation comments on `ScrollMotion::new` and `is_dragging` (no warnings).
 // Modified by ibis inc. for ibisOffice (2026-12-03, K0153 item 4): `DECELERATION_PER_MS` is 0.996 (it was 0.9984): a flick of 1000 px/s coasts 249.5 px (it was 624.5); the tests say the new numbers.
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0156): single home for every scroll physics constant and formula (rubber band, return spring, deceleration, fling cap, stop speed) shared by `div_bounce`, `gestures`, and `gpui-base::scroll_bounce`.
 //! One-axis scrolling that moves as `UIScrollView` does: it follows the finger, stretches past an end with resistance, coasts on
 //! release, and springs back (modified by ibis inc., ibisOffice K0065).
 //!
@@ -36,8 +37,10 @@ pub const FLING_BOOST_RATIO: f32 = 0.8;
 pub const FLING_BOOST_FACTOR: f32 = 2.0;
 /// A finger let go faster than the fling's ceiling has its speed cut to this many times the ceiling (batch 2 item 2: 1.2, so 4800 for the ceiling 4000, 9600 for a boosted one).
 pub const RELEASE_LIMIT: f32 = 1.2;
-/// The return spring's angular frequency (radians per second): `2π / 0.5` (SwiftUI's `Spring.smooth`, critically damped).
-pub const SPRING_OMEGA: f32 = std::f32::consts::TAU / 0.5;
+/// The return spring's default period in seconds (SwiftUI's `Spring.smooth`, critically damped; K0156).
+pub const SPRING_PERIOD: f32 = 0.5;
+/// The return spring's angular frequency (radians per second): `2π / SPRING_PERIOD` (SwiftUI's `Spring.smooth`, critically damped).
+pub const SPRING_OMEGA: f32 = std::f32::consts::TAU / SPRING_PERIOD;
 /// The numbers of the scroll feel that can be changed while the program runs (ibisOffice, 2026-12-01: so that the user can tune the coasting and the bounce on a phone from the settings window;
 /// the constants above are the defaults). Process-wide, read at each use; a set value outside `MotionParams::RANGES` is put inside it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,7 +73,7 @@ impl MotionParams {
         fling_cap_time: FLING_CAP_TIME,
         boost_ratio: FLING_BOOST_RATIO,
         boost_factor: FLING_BOOST_FACTOR,
-        spring_period: 0.5,
+        spring_period: SPRING_PERIOD,
         release_limit: RELEASE_LIMIT,
     };
     /// The least and the most of each field, in the order of the fields.
@@ -96,7 +99,7 @@ impl MotionParams {
 }
 
 static MOTION_PARAMS: [std::sync::atomic::AtomicU32; 8] = {
-    const D: [f32; 8] = [RUBBER_BAND_COEFFICIENT, DECELERATION_PER_MS, FLING_V_HIGH, FLING_CAP_TIME, FLING_BOOST_RATIO, FLING_BOOST_FACTOR, 0.5, RELEASE_LIMIT];
+    const D: [f32; 8] = [RUBBER_BAND_COEFFICIENT, DECELERATION_PER_MS, FLING_V_HIGH, FLING_CAP_TIME, FLING_BOOST_RATIO, FLING_BOOST_FACTOR, SPRING_PERIOD, RELEASE_LIMIT];
     [
         std::sync::atomic::AtomicU32::new(D[0].to_bits()),
         std::sync::atomic::AtomicU32::new(D[1].to_bits()),
@@ -125,29 +128,69 @@ pub fn set_motion_params(params: MotionParams) {
     }
 }
 
-/// Below this speed (pixels per second) a coast has stopped (the same as the touch recognizer's `MOMENTUM_STOP_VELOCITY`).
-const STOP_SPEED: f32 = 10.;
-/// Below this distance (pixels) from the end, at this speed or less, the spring has come to rest.
+/// Below this speed (pixels per second) a coast has stopped (single stop-speed constant shared with `gestures.rs`, K0156 K56-06).
+pub const STOP_SPEED: f32 = 10.;
+/// Below this distance (pixels) from the end, at this speed or less, `ScrollMotion`'s spring has come to rest.
 const REST_DISTANCE: f32 = 0.01;
 const REST_SPEED: f32 = 0.5;
+/// Rest threshold for incremental bounce stepping (`div_bounce` / `gpui-base::ScrollBounce`, K0156).
+pub const BOUNCE_REST_DISTANCE: f32 = 0.1;
+/// Rest velocity threshold for incremental bounce stepping (`div_bounce` / `gpui-base::ScrollBounce`, K0156).
+pub const BOUNCE_REST_SPEED: f32 = 1.0;
+
+/// Rubber-band displacement for a positive overscroll distance `x`, viewport length `extent`, and tracking coefficient `c`:
+/// `f(x) = x·d·c / (d + c·x)`. Always in `[0, extent)`.
+pub fn rubber_band_with(x: f32, extent: f32, coefficient: f32) -> f32 {
+    if x <= 0. || extent <= 0. || coefficient <= 0. {
+        return 0.;
+    }
+    x * extent * coefficient / (extent + coefficient * x)
+}
+
+/// Signed rubber-band displacement for `position` past either end, using `coefficient`.
+pub fn rubber_band_signed_with(position: f32, extent: f32, coefficient: f32) -> f32 {
+    if position == 0. {
+        return 0.;
+    }
+    position.signum() * rubber_band_with(position.abs(), extent.max(1.), coefficient)
+}
+
+/// Signed rubber-band displacement using the current [`motion_params`] (`rubber_band`).
+pub fn rubber_band_signed(position: f32, extent: f32) -> f32 {
+    rubber_band_signed_with(position, extent, motion_params().rubber_band)
+}
 
 /// How far the content shows past the end when the finger has gone `x` past it: `f(x) = x·d·c / (d + c·x)`. It is 0 at 0, grows more slowly
 /// the further the finger goes, and is under `d` for any `x`.
 pub fn rubber_band(x: f32, extent: f32) -> f32 {
-    if x <= 0. || extent <= 0. {
+    rubber_band_with(x, extent, motion_params().rubber_band)
+}
+
+/// Inverse of [`rubber_band_with`] for a positive shown displacement (`shown < extent`) and tracking coefficient `c`.
+pub fn rubber_band_inverse_with(shown: f32, extent: f32, coefficient: f32) -> f32 {
+    if shown <= 0. || extent <= 0. || coefficient <= 0. {
         return 0.;
     }
-    let c = motion_params().rubber_band;
-    x * extent * c / (extent + c * x)
+    let shown = shown.min(extent * 0.999_999);
+    shown * extent / (coefficient * (extent - shown))
+}
+
+/// Signed inverse rubber-band displacement for re-grabbing a stretched/returning end continuously, using `coefficient`.
+pub fn rubber_band_inverse_signed_with(offset: f32, extent: f32, coefficient: f32) -> f32 {
+    if offset == 0. {
+        return 0.;
+    }
+    offset.signum() * rubber_band_inverse_with(offset.abs(), extent.max(1.), coefficient)
+}
+
+/// Signed inverse rubber-band displacement using the current [`motion_params`] (`rubber_band`).
+pub fn rubber_band_inverse_signed(offset: f32, extent: f32) -> f32 {
+    rubber_band_inverse_signed_with(offset, extent, motion_params().rubber_band)
 }
 
 /// The inverse of [`rubber_band`]: how far the finger went for the content to show `shown` past the end (`shown < extent`).
 pub fn rubber_band_inverse(shown: f32, extent: f32) -> f32 {
-    if shown <= 0. || extent <= 0. {
-        return 0.;
-    }
-    let shown = shown.min(extent * 0.999_999);
-    shown * extent / (motion_params().rubber_band * (extent - shown))
+    rubber_band_inverse_with(shown, extent, motion_params().rubber_band)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -373,13 +416,14 @@ impl FlingBoost {
     }
 }
 
-/// Where a fling is after `t` seconds, from `from`, let go at `speed` (pixels per second, signed) under the ceiling `ceiling`, and its speed then. Faster than the ceiling, the speed falls
-/// to it in a straight line in [`FLING_CAP_TIME`]; from there (or from the start, when not faster) it slows by [`DECELERATION_PER_MS`].
-pub fn capped_coast_at(from: f32, speed: f32, ceiling: f32, t: f32) -> (f32, f32) {
+/// Where a fling is after `t` seconds, from `from`, let go at `speed` (pixels per second, signed) under the ceiling `ceiling`
+/// with per-millisecond deceleration `decay_per_ms`, and its speed then. Faster than the ceiling, the speed falls to it in a
+/// straight line in `motion_params().fling_cap_time`; from there (or from the start, when not faster) it slows by `decay_per_ms`.
+pub fn capped_coast_at_with(from: f32, speed: f32, ceiling: f32, t: f32, decay_per_ms: f32) -> (f32, f32) {
     let sign = if speed < 0. { -1. } else { 1. };
     let v0 = release_speed(speed, ceiling).abs();
     if v0 <= ceiling {
-        return coast_at(from, sign * v0, t);
+        return coast_at_with(from, sign * v0, t, decay_per_ms);
     }
     let cap = motion_params().fling_cap_time;
     if t <= cap {
@@ -388,8 +432,14 @@ pub fn capped_coast_at(from: f32, speed: f32, ceiling: f32, t: f32) -> (f32, f32
         return (from + sign * distance, sign * v);
     }
     let first = v0 * cap + (ceiling - v0) * cap / 2.;
-    let (rest, v) = coast_at(0., ceiling, t - cap);
+    let (rest, v) = coast_at_with(0., ceiling, t - cap, decay_per_ms);
     (from + sign * (first + rest), sign * v.abs())
+}
+
+/// Where a fling is after `t` seconds, from `from`, let go at `speed` (pixels per second, signed) under the ceiling `ceiling`, and its speed then. Faster than the ceiling, the speed falls
+/// to it in a straight line in [`FLING_CAP_TIME`]; from there (or from the start, when not faster) it slows by [`DECELERATION_PER_MS`].
+pub fn capped_coast_at(from: f32, speed: f32, ceiling: f32, t: f32) -> (f32, f32) {
+    capped_coast_at_with(from, speed, ceiling, t, motion_params().deceleration_per_ms)
 }
 
 /// The speed a fling starts at when the finger let go at `speed` under `ceiling`: the same when it is not faster than the ceiling, else `RELEASE_LIMIT` times the ceiling (whatever faster it was: a
@@ -398,26 +448,53 @@ pub fn release_speed(speed: f32, ceiling: f32) -> f32 {
     if speed.abs() > ceiling { speed.signum() * ceiling * motion_params().release_limit } else { speed }
 }
 
-/// The time (seconds) a fling let go at `speed` under `ceiling` stops: its speed is under [`STOP_SPEED`].
-pub fn capped_coast_duration(speed: f32, ceiling: f32) -> f32 {
-    let v0 = release_speed(speed, ceiling).abs();
-    let (start_speed, lead) = if v0 > ceiling { (ceiling, motion_params().fling_cap_time) } else { (v0, 0.) };
-    if start_speed <= STOP_SPEED {
-        return lead;
+/// How long (seconds) an uncapped exponential fling released at `speed` (pixels per second) coasts under `decay_per_ms`
+/// before reaching [`STOP_SPEED`].
+pub fn coast_duration_with(speed: f32, decay_per_ms: f32) -> f32 {
+    let v = speed.abs();
+    if v <= STOP_SPEED {
+        return 0.;
     }
-    lead + (STOP_SPEED / start_speed).ln() / decay_ln_per_second()
+    (STOP_SPEED / v).ln() / (decay_per_ms.ln() * 1000.)
 }
 
-/// `ln` of the fraction of the speed left after one second: `0.998` per millisecond is `0.998¹⁰⁰⁰` per second.
-fn decay_ln_per_second() -> f32 {
-    motion_params().deceleration_per_ms.ln() * 1000.
+/// The time (seconds) a fling let go at `speed` under `ceiling` and `decay_per_ms` stops: its speed is under [`STOP_SPEED`].
+pub fn capped_coast_duration_with(speed: f32, ceiling: f32, decay_per_ms: f32) -> f32 {
+    let v0 = release_speed(speed, ceiling).abs();
+    if v0 > ceiling {
+        motion_params().fling_cap_time + coast_duration_with(ceiling, decay_per_ms)
+    } else {
+        coast_duration_with(v0, decay_per_ms)
+    }
+}
+
+/// The time (seconds) a fling let go at `speed` under `ceiling` stops: its speed is under [`STOP_SPEED`].
+pub fn capped_coast_duration(speed: f32, ceiling: f32) -> f32 {
+    capped_coast_duration_with(speed, ceiling, motion_params().deceleration_per_ms)
+}
+
+/// Distance traveled `t` seconds into a capped fling released at `speed` under `ceiling` and `decay_per_ms`, clamped to the
+/// fling's stop duration (K0156: shared with `gestures.rs`).
+pub fn capped_coast_distance_with(speed: f32, ceiling: f32, t: f32, decay_per_ms: f32) -> f32 {
+    let duration = capped_coast_duration_with(speed, ceiling, decay_per_ms);
+    if duration <= 0. {
+        return 0.;
+    }
+    capped_coast_at_with(0., speed, ceiling, t.min(duration), decay_per_ms).0
+}
+
+/// Where a coast from `from` at `speed` (pixels per second) is after `t` seconds under `decay_per_ms`, and its speed then:
+/// `x = x₀ + v₀·(rᵗ − 1)/ln r`.
+pub fn coast_at_with(from: f32, speed: f32, t: f32, decay_per_ms: f32) -> (f32, f32) {
+    let k = decay_per_ms.ln() * 1000.;
+    let left = (k * t).exp();
+    (from + speed * (left - 1.) / k, speed * left)
 }
 
 /// Where a coast from `from` at `speed` (pixels per second) is after `t` seconds, and its speed then: `x = x₀ + v₀·(rᵗ − 1)/ln r`.
+#[cfg_attr(not(test), allow(dead_code))]
 fn coast_at(from: f32, speed: f32, t: f32) -> (f32, f32) {
-    let k = decay_ln_per_second();
-    let left = (k * t).exp();
-    (from + speed * (left - 1.) / k, speed * left)
+    coast_at_with(from, speed, t, motion_params().deceleration_per_ms)
 }
 
 /// The time (seconds, within `0..=within`) a coast reaches `edge`: the distance is monotonic in time, so bisection finds it.
@@ -436,12 +513,46 @@ fn coast_reaching(from: f32, speed: f32, ceiling: f32, edge: f32, within: f32) -
     high
 }
 
-/// The critically damped spring after `t` seconds: the distance from the end and its speed, from distance `y0` at speed `w0`.
-fn spring_at(y0: f32, w0: f32, t: f32) -> (f32, f32) {
-    let omega = std::f32::consts::TAU / motion_params().spring_period;
+/// The critically damped spring after `t` seconds for period `period_secs`: the distance from the end and its speed,
+/// from distance `y0` at speed `w0`. A non-positive `period_secs` snaps immediately to `(0., 0.)`.
+pub fn spring_at_with_period(y0: f32, w0: f32, t: f32, period_secs: f32) -> (f32, f32) {
+    if !period_secs.is_finite() || period_secs <= 0. {
+        return (0., 0.);
+    }
+    let omega = std::f32::consts::TAU / period_secs;
     let decay = (-omega * t).exp();
     let b = w0 + omega * y0;
     ((y0 + b * t) * decay, (w0 - omega * b * t) * decay)
+}
+
+/// The critically damped spring after `t` seconds using `motion_params().spring_period`.
+pub fn spring_at(y0: f32, w0: f32, t: f32) -> (f32, f32) {
+    spring_at_with_period(y0, w0, t, motion_params().spring_period)
+}
+
+/// Step a critically damped return spring by `seconds` using `period_secs`, snapping to rest below
+/// [`BOUNCE_REST_DISTANCE`] / [`BOUNCE_REST_SPEED`]. Returns whether it is still moving.
+pub fn spring_step_with_period(position: &mut f32, velocity: &mut f32, seconds: f32, period_secs: f32) -> bool {
+    if !period_secs.is_finite() || period_secs <= 0. {
+        *position = 0.;
+        *velocity = 0.;
+        return false;
+    }
+    let (next_pos, next_vel) = spring_at_with_period(*position, *velocity, seconds, period_secs);
+    *position = next_pos;
+    *velocity = next_vel;
+    if position.abs() < BOUNCE_REST_DISTANCE && velocity.abs() < BOUNCE_REST_SPEED {
+        *position = 0.;
+        *velocity = 0.;
+        false
+    } else {
+        true
+    }
+}
+
+/// Step a critically damped return spring by `seconds` using `motion_params().spring_period`.
+pub fn spring_step(position: &mut f32, velocity: &mut f32, seconds: f32) -> bool {
+    spring_step_with_period(position, velocity, seconds, motion_params().spring_period)
 }
 
 #[cfg(test)]

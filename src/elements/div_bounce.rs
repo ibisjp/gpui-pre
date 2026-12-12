@@ -1,20 +1,15 @@
 // Added by ibis inc. (ibisOffice K0065, "every scroll stretches at its end"): the stretch past an end of a scroll area made by a finger's scroll, and
-// its spring back, for every `Div` that scrolls (the physics are those of gpui-base's `ScrollBounce`, which wraps a scroll area from the outside).
+// its spring back, for every `Div` that scrolls (delegates all physics to `crate::scroll_motion`, K0156).
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0156): removed local `TRACKING`/`RESPONSE_SECONDS` and formulas; call `crate::scroll_motion`.
 // Not part of upstream gpui-pre; Apache-2.0.
 //! The stretch of a scroll area past its end, for the scrolls fingers make (`ScrollWheelEvent::touch_fingers` not 0).
 //!
-//! * Pulled past an end by a finger, the area shows [`TRACKING`] of the pull at first and less and less, never as much as its own length (the rubber band:
-//!   `x * d * c / (d + c * x)`, c = 0.55, d the length of the area).
-//! * Let go past an end, it returns by a critically damped spring ([`RESPONSE_SECONDS`]), never crossing the end.
+//! * Pulled past an end by a finger, the area stretches through [`crate::scroll_motion::rubber_band_signed`].
+//! * Let go past an end, it returns through [`crate::scroll_motion::spring_step`], never crossing the end.
 //! * A fling that arrives at an end is stopped by the stretch: what the fling has left is not scrolled on (it stretches once and returns).
 //! * A wheel or a trackpad (`touch_fingers` 0) has none of it: the area is clamped at its end as before.
 
-use crate::{Pixels, Point, Size, px};
-
-/// The fraction of the finger's travel the stretched end follows at first (`UIScrollView`'s rubber band constant, 0.55).
-pub(crate) const TRACKING: f32 = 0.55;
-/// The time scale of the return, as `ScrollBounce` of gpui-base has it (not a published constant of UIKit).
-pub(crate) const RESPONSE_SECONDS: f32 = 0.524;
+use crate::{Pixels, Point, Size, px, scroll_motion};
 
 /// The stretch along one axis.
 #[derive(Default, Clone, Copy, Debug)]
@@ -30,8 +25,7 @@ impl AxisBounce {
     /// How far the area is displaced now (pixels; positive toward the start's side: past the top or the left end).
     pub(crate) fn offset(&self) -> f32 {
         if self.dragging {
-            let d = self.extent.max(1.);
-            self.position * TRACKING / (1. + TRACKING * self.position.abs() / d)
+            scroll_motion::rubber_band_signed(self.position, self.extent)
         } else {
             self.position
         }
@@ -44,7 +38,7 @@ impl AxisBounce {
             self.extent = extent.max(1.);
         }
         // Invert the rubber band so that grabbing a returning end is continuous.
-        self.position = offset / (TRACKING * (1. - offset.abs() / self.extent).max(0.01));
+        self.position = scroll_motion::rubber_band_inverse_signed(offset, self.extent);
         self.velocity = 0.;
         self.dragging = true;
         self.suppress_momentum = false;
@@ -88,18 +82,7 @@ impl AxisBounce {
         if self.dragging || self.position == 0. {
             return false;
         }
-        let omega = std::f32::consts::TAU / RESPONSE_SECONDS;
-        let decay = (-omega * seconds).exp();
-        let c = self.velocity + omega * self.position;
-        self.position = (self.position + c * seconds) * decay;
-        self.velocity = (self.velocity - omega * c * seconds) * decay;
-        if self.position.abs() < 0.1 && self.velocity.abs() < 1. {
-            self.position = 0.;
-            self.velocity = 0.;
-            false
-        } else {
-            true
-        }
+        scroll_motion::spring_step(&mut self.position, &mut self.velocity, seconds)
     }
 }
 

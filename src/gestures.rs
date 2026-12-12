@@ -1,6 +1,7 @@
 // Modified by ibis inc. for ibisOffice (2026-12-09): the tests get a test-only `handle_event` back (5314751 removed it from the recognizer, the tests still called it).
 // Modified by ibis inc. for ibisOffice (2026-12-03): the clock-reading `handle_event` and `tick_momentum` (nobody called them; the window gives its own `now`) are removed (no warnings).
 // Modified by ibis inc. for ibisOffice (2026-12-03, K0153 item 4): the comment of the two-finger coast test says the distance at the new rate (0.996).
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0156): delegate Exponential fling formulas and stop speed to `crate::scroll_motion`.
 //! Touch gesture recognition vocabulary.
 //!
 //! GPUI recognizes gestures from raw [`TouchEvent`](crate::TouchEvent)s in a
@@ -212,11 +213,7 @@ impl ScrollPhysics {
     fn fling_duration(self, speed: f32) -> Duration {
         match self.tuned() {
             Self::Exponential { decay_per_ms } => {
-                if speed <= MOMENTUM_STOP_VELOCITY {
-                    return Duration::ZERO;
-                }
-                let milliseconds = (MOMENTUM_STOP_VELOCITY / speed).ln() / decay_per_ms.ln();
-                Duration::from_secs_f32(milliseconds / 1000.)
+                Duration::from_secs_f32(crate::scroll_motion::coast_duration_with(speed, decay_per_ms))
             }
             Self::FrictionSpline {
                 friction,
@@ -232,33 +229,23 @@ impl ScrollPhysics {
         }
     }
 
-    /// `fling_duration` under a ceiling (K0133 item 19): faster than `ceiling` the speed falls to it within `FLING_CAP_TIME` first. Only the exponential model has the ceiling.
+    /// `fling_duration` under a ceiling (K0133 item 19, K0156): delegates to `scroll_motion::capped_coast_duration_with`.
     fn fling_duration_capped(self, speed: f32, ceiling: f32) -> Duration {
-        let speed = crate::scroll_motion::release_speed(speed, ceiling);
-        match self {
-            Self::Exponential { decay_per_ms } if speed > ceiling => {
-                let rest = self.fling_duration(ceiling);
-                let _ = decay_per_ms;
-                Duration::from_secs_f32(motion_params().fling_cap_time) + rest
+        match self.tuned() {
+            Self::Exponential { decay_per_ms } => {
+                Duration::from_secs_f32(crate::scroll_motion::capped_coast_duration_with(speed, ceiling, decay_per_ms))
             }
-            _ => self.fling_duration(speed),
+            other => other.fling_duration(crate::scroll_motion::release_speed(speed, ceiling)),
         }
     }
 
-    /// `fling_distance` under a ceiling: the first `FLING_CAP_TIME` slows in a straight line from `speed` to `ceiling`, then the fling is one released at `ceiling`.
+    /// `fling_distance` under a ceiling (K0156): delegates to `scroll_motion::capped_coast_distance_with`.
     fn fling_distance_capped(self, speed: f32, ceiling: f32, elapsed: Duration) -> f32 {
-        let speed = crate::scroll_motion::release_speed(speed, ceiling);
-        match self {
-            Self::Exponential { .. } if speed > ceiling => {
-                let cap = motion_params().fling_cap_time;
-                let t = elapsed.as_secs_f32();
-                if t <= cap {
-                    return speed * t + (ceiling - speed) * t * t / (2. * cap);
-                }
-                let first = speed * cap + (ceiling - speed) * cap / 2.;
-                first + self.fling_distance(ceiling, Duration::from_secs_f32(t - cap))
+        match self.tuned() {
+            Self::Exponential { decay_per_ms } => {
+                crate::scroll_motion::capped_coast_distance_with(speed, ceiling, elapsed.as_secs_f32(), decay_per_ms)
             }
-            _ => self.fling_distance(speed, elapsed),
+            other => other.fling_distance(crate::scroll_motion::release_speed(speed, ceiling), elapsed),
         }
     }
 
@@ -273,10 +260,7 @@ impl ScrollPhysics {
         let elapsed = elapsed.min(duration);
         match self.tuned() {
             Self::Exponential { decay_per_ms } => {
-                // ∫₀ᵗ v₀·kᵐˢ dms, with speed converted to pixels per
-                // millisecond.
-                let milliseconds = elapsed.as_secs_f32() * 1000.;
-                (speed / 1000.) * (decay_per_ms.powf(milliseconds) - 1.) / decay_per_ms.ln()
+                crate::scroll_motion::coast_at_with(0., speed, elapsed.as_secs_f32(), decay_per_ms).0
             }
             Self::FrictionSpline {
                 friction,
@@ -528,11 +512,7 @@ impl PlatformGestures for NullPlatformGestures {}
 /// (`FlingBoost`) is let go at more than twice `FLING_V_HIGH` (8000) to be slowed to it, so what is recognized is 12000.
 const MAX_FLING_VELOCITY: f32 = 12000.;
 
-/// Momentum below this speed, in pixels per second, is imperceptible. The
-/// exponential model, which never mathematically stops, treats reaching this
-/// speed as the end of the fling. (The friction spline has a finite duration
-/// of its own.)
-const MOMENTUM_STOP_VELOCITY: f32 = 10.;
+// Stop speed is owned solely by `crate::scroll_motion::STOP_SPEED` (modified by ibis inc., K0156 K56-06).
 
 /// How far back the release-velocity estimate looks. Samples older than this
 /// reflect an earlier part of the gesture, not the speed at release.
@@ -2517,6 +2497,41 @@ mod tests {
         // The finger that stays is not a gesture of its own.
         assert!(recognizer.handle_event_at(&touch_event(TouchId(2), TouchPhase::Moved, 200., 190.), t).is_empty());
         assert!(recognizer.handle_event_at(&touch_event(TouchId(2), TouchPhase::Ended, 200., 190.), t).is_empty());
+    }
+
+    /// K0156 K56-05: `ScrollPhysics::ios()` fling duration and distance agree identically with
+    /// `scroll_motion::capped_coast_duration` and `scroll_motion::capped_coast_at` across uncapped,
+    /// capped, and boosted ceilings.
+    #[test]
+    fn k0156_k56_05_gestures_fling_matches_scroll_motion() {
+        use crate::scroll_motion::{
+            FLING_BOOST_FACTOR, FLING_V_HIGH, capped_coast_at, capped_coast_duration,
+        };
+        let physics = ScrollPhysics::ios();
+        let ceilings = [1_000_000., FLING_V_HIGH, FLING_V_HIGH * FLING_BOOST_FACTOR];
+        let speeds = [500., 1000., 3999., 4000., 6000., 12000.];
+        for ceiling in ceilings {
+            for speed in speeds {
+                let expected_dur = capped_coast_duration(speed, ceiling);
+                let got_dur = physics.fling_duration_capped(speed, ceiling).as_secs_f32();
+                assert!(
+                    (got_dur - expected_dur).abs() < 1e-4,
+                    "duration mismatch (speed={speed}, ceiling={ceiling}): got={got_dur} expected={expected_dur}"
+                );
+                for &t in &[0.05f32, 0.2, 0.5, expected_dur, expected_dur + 1.0] {
+                    let expected_dist = if expected_dur <= 0. {
+                        0.
+                    } else {
+                        capped_coast_at(0., speed, ceiling, t.min(expected_dur)).0
+                    };
+                    let got_dist = physics.fling_distance_capped(speed, ceiling, Duration::from_secs_f32(t));
+                    assert!(
+                        (got_dist - expected_dist).abs() < 1e-3,
+                        "distance mismatch (speed={speed}, ceiling={ceiling}, t={t}): got={got_dist} expected={expected_dist}"
+                    );
+                }
+            }
+        }
     }
 
     fn touch_event(id: TouchId, phase: TouchPhase, x: f32, y: f32) -> TouchEvent {
