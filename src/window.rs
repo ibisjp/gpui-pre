@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0230 T9): treat pointer-driven FileDrop (Entered/Pending/Submit) as Mouse input modality so on_drop fires even immediately after keyboard typing.
 // Modified by ibis inc. for ibisOffice (2026-12-07, K0119 T23b): a picture's sprite names its outline by the window's handle (`ShapeCache`); each frame's scene has its own table of the outlines it draws.
 // Modified by ibis inc. for ibisOffice (2026-12-06, GitHub issue #365): a picture's color transform's `transparency` multiplies its sprite's opacity (`paint_image_soft`).
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): a renderer that could not make an offscreen texture says so (`take_offscreen_failure`), and the window paints its offscreens in place from then on.
@@ -6350,7 +6351,13 @@ impl Window {
         let old_modality = self.last_input_modality;
         self.last_input_modality = match &event {
             PlatformInput::KeyDown(_) => InputModality::Keyboard,
-            PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
+            PlatformInput::MouseMove(_)
+            | PlatformInput::MouseDown(_)
+            | PlatformInput::FileDrop(
+                FileDropEvent::Entered { .. }
+                | FileDropEvent::Pending { .. }
+                | FileDropEvent::Submit { .. },
+            ) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
         };
