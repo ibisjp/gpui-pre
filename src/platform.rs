@@ -3,7 +3,7 @@
 // Modified by ibis inc. for ibisOffice (2026-09-29): added `PlatformTextSystem::font_data`.
 // Modified by ibis inc. for ibisOffice (2026-10-20): added `PlatformTextSystem::synthetic_style`.
 // Modified by ibis inc. for ibisOffice (2026-10-28): added `PlatformTextSystem::font_variations`.
-// Modified by ibis inc. for ibisOffice (2026-12-13, K0168): replaced `discard_marked_text` with `PlatformWindow::complete_ime_composition`.
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0168): replaced `discard_marked_text` with `PlatformWindow::complete_ime_composition` and added `PlatformWindow::has_os_ime_composition` for popup/over-the-spot IMEs.
 // Modified by ibis inc. for ibisOffice (2026-11-29): `Image::bytes` is shared (`Arc<[u8]>`) and `Image::from_shared` takes bytes without copying (issue #323).
 mod app_menu;
 mod keyboard;
@@ -1068,6 +1068,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// synchronously during the call, or `None` for async / cancel-only / no-op platforms.
     fn complete_ime_composition(&self) -> Option<String> {
         None
+    }
+
+    /// Modified by ibis inc. for ibisOffice (2026-12-13, K0168): whether the OS input method may
+    /// hold an active composition not reported via `replace_and_mark_text_in_range` (e.g. X11
+    /// popup/over-the-spot XIM such as Fcitx5). Default `false`.
+    fn has_os_ime_composition(&self) -> bool {
+        false
     }
 
     // Mobile platform methods.

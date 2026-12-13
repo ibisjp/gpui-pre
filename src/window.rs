@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0168): exposed `Window::has_os_ime_composition` and `Window::test_set_has_os_ime_composition`.
 // Modified by ibis inc. for ibisOffice (2026-12-13, K0230 T9): treat pointer-driven FileDrop (Entered/Pending/Submit) as Mouse input modality so on_drop fires even immediately after keyboard typing.
 // Modified by ibis inc. for ibisOffice (2026-12-07, K0119 T23b): a picture's sprite names its outline by the window's handle (`ShapeCache`); each frame's scene has its own table of the outlines it draws.
 // Modified by ibis inc. for ibisOffice (2026-12-06, GitHub issue #365): a picture's color transform's `transparency` multiplies its sprite's opacity (`paint_image_soft`).
@@ -7559,6 +7560,22 @@ impl Window {
     /// Modified by ibis inc. for ibisOffice (2026-12-13, K0168).
     pub fn complete_ime_composition(&self) -> Option<String> {
         self.platform_window.complete_ime_composition()
+    }
+
+    /// Whether the OS input method may hold an active composition not reflected in `marked_text_range`
+    /// (e.g. X11 popup/over-the-spot XIM such as Fcitx5).
+    /// Modified by ibis inc. for ibisOffice (2026-12-13, K0168).
+    pub fn has_os_ime_composition(&self) -> bool {
+        self.platform_window.has_os_ime_composition()
+    }
+
+    /// Test helper (K0168): sets whether `TestWindow::has_os_ime_composition` reports an active popup/unmarked OS composition.
+    /// Modified by ibis inc. for ibisOffice (2026-12-13, K0168).
+    #[cfg(any(test, feature = "headless-app", feature = "bench-support"))]
+    pub fn test_set_has_os_ime_composition(&mut self, active: bool) {
+        if let Some(tw) = self.platform_window.as_test() {
+            tw.set_has_os_ime_composition(active);
+        }
     }
 
     /// Test helper (K0168): returns how many times `complete_ime_composition` was called on this `TestWindow`.

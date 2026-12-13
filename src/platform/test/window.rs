@@ -1,6 +1,6 @@
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `take_offscreen_failure` from the headless renderer.
 // Modified by ibis inc. for ibisOffice (2026-12-12, K0233 T14): track `is_maximized` in `TestWindow` (`zoom`, `is_maximized`, `window_bounds`, `minimize`).
-// Modified by ibis inc. for ibisOffice (2026-12-13, K0168): track `complete_ime_composition` calls and optional fake OS responder on `TestWindow`.
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0168): track `complete_ime_composition` calls, optional fake OS responder, and `has_os_ime_composition` on `TestWindow`.
 use crate::{
     AnyWindowHandle, Bounds, DevicePixels, DispatchEventResult, GpuSpecs, HeadlessAtlas, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler,
@@ -62,6 +62,7 @@ pub(crate) struct TestWindowState {
     start_external_drag_result: bool,
     ime_complete_count: usize,
     ime_complete_responder: Option<Box<dyn FnMut() -> Option<String>>>,
+    has_os_ime_composition: bool,
 }
 
 #[derive(Clone)]
@@ -139,6 +140,7 @@ impl TestWindow {
             start_external_drag_result: false,
             ime_complete_count: 0,
             ime_complete_responder: None,
+            has_os_ime_composition: false,
         })))
     }
     pub fn simulate_scheduled_frame(&self) -> bool {
@@ -310,6 +312,10 @@ impl TestWindow {
         responder: Option<Box<dyn FnMut() -> Option<String>>>,
     ) {
         self.0.lock().ime_complete_responder = responder;
+    }
+
+    pub fn set_has_os_ime_composition(&self, active: bool) {
+        self.0.lock().has_os_ime_composition = active;
     }
 }
 
@@ -631,11 +637,16 @@ impl PlatformWindow for TestWindow {
         let mut responder = {
             let mut state = self.0.lock();
             state.ime_complete_count += 1;
+            state.has_os_ime_composition = false;
             state.ime_complete_responder.take()
         };
         let result = responder.as_mut().and_then(|f| f());
         self.0.lock().ime_complete_responder = responder;
         result
+    }
+
+    fn has_os_ime_composition(&self) -> bool {
+        self.0.lock().has_os_ime_composition
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
