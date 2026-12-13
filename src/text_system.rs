@@ -3,6 +3,7 @@
 // Modified by ibis inc. for ibisOffice (2026-09-29): added `TextSystem::font_data`.
 // Modified by ibis inc. for ibisOffice (2026-10-20): added `TextSystem::synthetic_style`.
 // Modified by ibis inc. for ibisOffice (2026-10-28): added `TextSystem::font_variations`.
+// Modified by ibis inc. for ibisOffice (2026-12-13, #404 Web SVG text fontdb): mirror `add_fonts` on `wasm32` into `svg_renderer::register_svg_fonts`.
 mod font_fallbacks;
 mod font_features;
 mod line;
@@ -320,7 +321,11 @@ impl TextSystem {
     /// Cached font resolution and line layouts are invalidated after installation.
     /// Layouts already in progress may complete against the previous font set.
     pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        #[cfg(target_family = "wasm")]
+        let svg_fonts = fonts.clone();
         self.platform_text_system.add_fonts(fonts)?;
+        #[cfg(target_family = "wasm")]
+        crate::svg_renderer::register_svg_fonts(&svg_fonts);
         self.font_ids_by_font.write().clear();
         self.missing_glyph_reporter.reset();
         self.font_generation.fetch_add(1, Ordering::Release);
