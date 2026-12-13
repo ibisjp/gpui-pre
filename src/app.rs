@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0180): release platform input handlers (`take_input_handler`) when removing or shutting down windows so closed windows do not retain strong `Entity` handles.
 use scheduler::Instant;
 use std::{
     any::{TypeId, type_name},
@@ -1073,7 +1074,11 @@ impl App {
             futures.push(observer(self));
         }
 
-        self.windows.clear();
+        for (_, mut window) in self.windows.drain() {
+            if let Some(window) = window.as_mut() {
+                let _ = window.platform_window.take_input_handler();
+            }
+        }
         self.window_handles.clear();
         self.flush_effects();
         self.quitting = true;
@@ -2962,10 +2967,11 @@ impl App {
 
             cx.window_update_stack.push(window.handle.id);
             update(Some((root_view, &mut window, cx)));
-            fn trail(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
+            fn trail(window_id: WindowId, mut window: Box<Window>, cx: &mut App) -> Option<()> {
                 cx.window_update_stack.pop();
 
                 if window.removed {
+                    let _ = window.platform_window.take_input_handler();
                     cx.end_platform_drag(window_id);
                     cx.window_handles.remove(&window_id);
                     cx.windows.remove(window_id);

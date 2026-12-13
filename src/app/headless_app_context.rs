@@ -1,5 +1,6 @@
 // Modified by ibis inc. for ibisOffice (2026-12-05, GitHub issue #324 R12): `capture_screenshot` draws the frame again when the renderer could not make an offscreen texture.
 // Modified by ibis inc. for ibisOffice (2026-12-13, K0189 T4/T5/T14/T15): expose `did_prompt_for_paths` and `simulate_path_prompt_response` on `HeadlessAppContext`.
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0180): drop executors and `test_platform` before `app` (matching `TestAppContext`) and clear `active_window` on drop so window input handlers release entity handles before `LeakDetector` runs.
 //! Cross-platform headless app context for tests that need real text shaping.
 //!
 //! This replaces the macOS-only `HeadlessMetalAppContext` with a platform-neutral
@@ -38,15 +39,16 @@ use std::{future::Future, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 /// );
 /// ```
 pub struct HeadlessAppContext {
-    /// The underlying app cell.
-    pub app: Rc<AppCell>,
     /// The background executor for running async tasks.
     pub background_executor: BackgroundExecutor,
     /// The foreground executor for running tasks on the main thread.
     pub foreground_executor: ForegroundExecutor,
     dispatcher: TestDispatcher,
-    text_system: Arc<TextSystem>,
     test_platform: Rc<TestPlatform>,
+    text_system: Arc<TextSystem>,
+    /// The underlying app cell (dropped last, matching `TestAppContext`, so platform/executor
+    /// handles are released before `App.entities` / `LeakDetector` runs).
+    pub app: Rc<AppCell>,
 }
 
 impl HeadlessAppContext {
@@ -216,8 +218,10 @@ impl HeadlessAppContext {
 
 impl Drop for HeadlessAppContext {
     fn drop(&mut self) {
-        // Shut down the app so windows are closed and entity handles are
-        // released before the LeakDetector runs.
+        // Clear `TestPlatform.active_window` synchronously and shut down the app so
+        // windows and their platform input handlers release entity handles before
+        // `LeakDetector` runs.
+        self.test_platform.clear_active_window();
         self.app.borrow_mut().shutdown();
     }
 }

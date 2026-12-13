@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0180): add `clear_active_window` to drop `TestPlatform.active_window` synchronously on shutdown without spawning an async task.
 #[cfg(any(test, feature = "headless-app"))]
 use crate::NoopTextSystem;
 #[cfg(any(test, feature = "headless-app"))]
@@ -289,6 +290,11 @@ impl TestPlatform {
         _answers: &[PromptButton],
     ) -> oneshot::Receiver<usize> {
         oneshot::channel().1
+    }
+
+    #[cfg(any(test, feature = "headless-app"))]
+    pub(crate) fn clear_active_window(&self) {
+        self.active_window.borrow_mut().take();
     }
 
     pub(crate) fn set_active_window(&self, window: Option<TestWindow>) {
