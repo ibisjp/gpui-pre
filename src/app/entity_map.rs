@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0180): match `gpui_pre::app::entity_map::LeakDetector::handle_created` in `LEAK_BACKTRACE` formatting so real allocation frames are printed.
 use crate::{App, AppContext, GpuiBorrow, VisualContext, Window, seal::Sealed};
 use anyhow::{Context as _, Result};
 use collections::FxHashSet;
@@ -1185,7 +1186,8 @@ impl fmt::Debug for BacktraceFormatter {
                     | "scheduler::executor::spawn_local_with_source_location::impl$1::poll<core::pin::Pin<alloc::boxed::Box<dyn$<core::future::future::Future<assoc$<Output,enum2$<core::result::Result<workspace::OpenResult,anyhow::Error> > > > >,alloc::alloc::Global> > >" => {
                         strip = true
                     }
-                    "gpui::app::entity_map::LeakDetector::handle_created" => {
+                    "gpui::app::entity_map::LeakDetector::handle_created"
+                    | "gpui_pre::app::entity_map::LeakDetector::handle_created" => {
                         strip = false;
                         continue;
                     }
