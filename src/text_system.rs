@@ -4,6 +4,7 @@
 // Modified by ibis inc. for ibisOffice (2026-10-20): added `TextSystem::synthetic_style`.
 // Modified by ibis inc. for ibisOffice (2026-10-28): added `TextSystem::font_variations`.
 // Modified by ibis inc. for ibisOffice (2026-12-13, #404 Web SVG text fontdb): mirror `add_fonts` on `wasm32` into `svg_renderer::register_svg_fonts`.
+// Modified by ibis inc. for ibisOffice (2026-12-14, K0155 Web PDF raster glyphs): exposed `TextSystem::raster_bounds` and `TextSystem::rasterize_glyph` as `pub`.
 mod font_fallbacks;
 mod font_features;
 mod line;
@@ -672,7 +673,7 @@ impl TextSystem {
     }
 
     /// Get the rasterized size and location of a specific, rendered glyph.
-    pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+    pub fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
         let raster_bounds = self.raster_bounds.upgradable_read();
         if let Some(bounds) = raster_bounds.get(params) {
             Ok(*bounds)
@@ -684,7 +685,8 @@ impl TextSystem {
         }
     }
 
-    pub(crate) fn rasterize_glyph(
+    /// Rasterize the glyph described by `params` using the platform text system.
+    pub fn rasterize_glyph(
         &self,
         params: &RenderGlyphParams,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
