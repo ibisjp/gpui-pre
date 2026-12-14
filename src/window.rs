@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-14, #323 / K0254): added `with_temporary_element_arena` so off-draw element probes do not leak allocations into the thread-local fallback `ELEMENT_ARENA`.
 // Modified by ibis inc. for ibisOffice (2026-12-13, K0168): exposed `Window::has_os_ime_composition` and `Window::test_set_has_os_ime_composition`.
 // Modified by ibis inc. for ibisOffice (2026-12-13, K0230 T9): treat pointer-driven FileDrop (Entered/Pending/Submit) as Mouse input modality so on_drop fires even immediately after keyboard typing.
 // Modified by ibis inc. for ibisOffice (2026-12-07, K0119 T23b): a picture's sprite names its outline by the window's handle (`ShapeCache`); each frame's scene has its own table of the outlines it draws.
@@ -506,6 +507,22 @@ impl ArenaClearNeeded {
         );
         cx.element_arena.borrow_mut().clear();
     }
+}
+
+/// Runs `f` with a fresh temporary [`Arena`] as the current element arena and clears/drops it
+/// immediately on return (or unwind). Any elements allocated inside `f` must not outlive `f`.
+///
+/// Added by ibis inc. for ibisOffice (2026-12-14, #323 / K0254): building discardable elements
+/// outside `Window::draw` (such as slide picture probes or export pre-scans) otherwise falls
+/// back to the thread-local `ELEMENT_ARENA`, which is never cleared and permanently retains
+/// `AnyElement`s and any `Arc<RenderImage>` they capture.
+pub fn with_temporary_element_arena<R>(f: impl FnOnce() -> R) -> R {
+    let arena = RefCell::new(Arena::new(64 * 1024));
+    let scope = ElementArenaScope::enter(&arena);
+    let result = f();
+    let _clear = scope.exit(&arena);
+    arena.borrow_mut().clear();
+    result
 }
 
 pub(crate) type FocusMap = RwLock<SlotMap<FocusId, FocusRef>>;
@@ -10571,5 +10588,48 @@ mod placeholder_label_tests {
         assert!(!fits(81.9, 29.0));
         assert!(!fits(82.0, 28.9));
         assert!(!placeholder_label_fits(f32::NAN, 100.0, 70.0, 17.0));
+    }
+}
+
+#[cfg(test)]
+mod temporary_element_arena_tests {
+    use super::with_temporary_element_arena;
+    use crate::{IntoElement, canvas};
+    use std::sync::Arc;
+
+    #[test]
+    fn temporary_element_arena_drops_allocated_elements_on_return_and_unwind() {
+        let token = Arc::new(());
+        let captured = token.clone();
+        with_temporary_element_arena(|| {
+            let _el = canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let _ = &captured;
+                },
+            )
+            .into_any_element();
+            assert_eq!(Arc::strong_count(&token), 2);
+        });
+        assert_eq!(Arc::strong_count(&token), 1, "temporary arena must drop AnyElement captures on return");
+
+        let outer = Arc::new(());
+        let inner = Arc::new(());
+        with_temporary_element_arena(|| {
+            let outer_cap = outer.clone();
+            let _outer_el = canvas(|_, _, _| (), move |_, _, _, _| { let _ = &outer_cap; }).into_any_element();
+            let inner_cap = inner.clone();
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_temporary_element_arena(|| {
+                    let _inner_el = canvas(|_, _, _| (), move |_, _, _, _| { let _ = &inner_cap; }).into_any_element();
+                    assert_eq!(Arc::strong_count(&inner), 2);
+                    panic!("simulated probe unwind");
+                });
+            }));
+            assert!(panicked.is_err());
+            assert_eq!(Arc::strong_count(&inner), 1, "nested temporary arena must drop captures on unwind");
+            assert_eq!(Arc::strong_count(&outer), 2, "outer temporary arena remains intact until it exits");
+        });
+        assert_eq!(Arc::strong_count(&outer), 1, "outer temporary arena must drop captures on return");
     }
 }
