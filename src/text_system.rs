@@ -5,6 +5,7 @@
 // Modified by ibis inc. for ibisOffice (2026-10-28): added `TextSystem::font_variations`.
 // Modified by ibis inc. for ibisOffice (2026-12-13, #404 Web SVG text fontdb): mirror `add_fonts` on `wasm32` into `svg_renderer::register_svg_fonts`.
 // Modified by ibis inc. for ibisOffice (2026-12-14, K0155 Web PDF raster glyphs): exposed `TextSystem::raster_bounds` and `TextSystem::rasterize_glyph` as `pub`.
+// Modified by ibis inc. for ibisOffice (2026-12-15, the panic in `font_metrics` after a copy of shapes): added `TextSystem::platform_text_system`.
 mod font_fallbacks;
 mod font_features;
 mod line;
@@ -305,6 +306,14 @@ impl TextSystem {
                 receiver,
             })),
         }
+    }
+
+    /// The platform's text system under this one, so that a headless app made beside the app's own (a picture drawn for the
+    /// clipboard) draws with the same fonts under the same `FontId`s instead of loading them all into a text system of its own.
+    ///
+    /// Added in ibisOffice's fork of gpui-pre 0.3.6 (modified by ibis inc.).
+    pub fn platform_text_system(&self) -> &Arc<dyn PlatformTextSystem> {
+        &self.platform_text_system
     }
 
     /// Get sorted, unique font family names available to the platform text system.
