@@ -132,6 +132,7 @@ impl ShapedLine {
             runs: layout.runs.clone(),
             len,
             ligatures: layout.ligatures.clone(),
+            bidi: layout.bidi.clone(),
         });
         self
     }
@@ -400,6 +401,7 @@ impl<'a> ShapedLineCursor<'a> {
                 runs,
                 len: byte_index - previous_index,
                 ligatures: Vec::new(),
+                bidi: Vec::new(),
             }),
             text: SharedString::new(&self.line.text[previous_index..byte_index]),
             decoration_runs: decorations,
@@ -580,7 +582,10 @@ fn paint_line(
         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
         let baseline_offset = point(px(0.), padding_top + layout.ascent);
         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
-        let mut decoration_runs = decoration_runs.iter();
+        let all_decoration_runs = decoration_runs;
+        let mut decoration_runs = all_decoration_runs.iter();
+        // The bytes before the decoration run that is being painted (modified by ibis inc.: with `run_end`, its range).
+        let mut run_start = 0;
         let mut wraps = wrap_boundaries.iter().peekable();
         let mut run_end = 0;
         let mut color = black();
@@ -666,7 +671,12 @@ fn paint_line(
                 let mut finished_underline: Option<(Point<Pixels>, UnderlineStyle, Range<usize>)> =
                     None;
                 let mut finished_strikethrough: Option<(Point<Pixels>, StrikethroughStyle)> = None;
-                if glyph.index >= run_end {
+                // The glyphs of right to left text stand against the order of the text: the runs are looked through from the first again (modified by ibis inc.).
+                if glyph.index < run_start {
+                    decoration_runs = all_decoration_runs.iter();
+                    run_end = 0;
+                }
+                if run_end == 0 || glyph.index >= run_end {
                     let mut style_run = decoration_runs.next();
 
                     // ignore style runs that apply to a partial glyph
@@ -718,9 +728,11 @@ fn paint_line(
                             ));
                         }
 
+                        run_start = run_end;
                         run_end += style_run.len as usize;
                         color = style_run.color;
                     } else {
+                        run_start = run_end;
                         run_end = layout.len;
                         finished_underline = current_underline.take();
                         finished_strikethrough = current_strikethrough.take();
@@ -839,7 +851,10 @@ fn paint_line_background(
         ),
     );
     window.paint_layer(line_bounds, |window| {
-        let mut decoration_runs = decoration_runs.iter();
+        let all_decoration_runs = decoration_runs;
+        let mut decoration_runs = all_decoration_runs.iter();
+        // The bytes before the decoration run that is being painted (modified by ibis inc.: with `run_end`, its range).
+        let mut run_start = 0;
         let mut wraps = wrap_boundaries.iter().peekable();
         let mut run_end = 0;
         let mut current_background: Option<(Point<Pixels>, Hsla)> = None;
@@ -898,7 +913,12 @@ fn paint_line_background(
                 prev_glyph_position = glyph.position;
 
                 let mut finished_background: Option<(Point<Pixels>, Hsla)> = None;
-                if glyph.index >= run_end {
+                // The glyphs of right to left text stand against the order of the text: the runs are looked through from the first again (modified by ibis inc.).
+                if glyph.index < run_start {
+                    decoration_runs = all_decoration_runs.iter();
+                    run_end = 0;
+                }
+                if run_end == 0 || glyph.index >= run_end {
                     let mut style_run = decoration_runs.next();
 
                     // ignore style runs that apply to a partial glyph
@@ -922,8 +942,10 @@ fn paint_line_background(
                                 run_background,
                             ));
                         }
+                        run_start = run_end;
                         run_end += style_run.len as usize;
                     } else {
+                        run_start = run_end;
                         run_end = layout.len;
                         finished_background = current_background.take();
                     }
@@ -1031,6 +1053,7 @@ mod tests {
                 }],
                 len: text.len(),
                 ligatures: Vec::new(),
+                bidi: Vec::new(),
             }),
             text: SharedString::new(text),
             decoration_runs: SmallVec::from(decorations.to_vec()),
@@ -1460,6 +1483,7 @@ mod tests {
                 ],
                 len: 6,
                 ligatures: Vec::new(),
+                bidi: Vec::new(),
             }),
             text: "abcdef".into(),
             decoration_runs: SmallVec::new(),
@@ -1633,6 +1657,7 @@ mod tests {
             runs,
             len: layout.len,
             ligatures: Vec::new(),
+            bidi: Vec::new(),
         });
         line
     }
@@ -1702,6 +1727,7 @@ mod tests {
                 ],
                 len: 10,
                 ligatures: Vec::new(),
+                bidi: Vec::new(),
             }),
             text: "a😀bcdef".into(),
             decoration_runs: SmallVec::new(),

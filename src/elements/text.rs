@@ -891,6 +891,27 @@ impl TextLayout {
         None
     }
 
+    /// Whether some of the text goes from right to left, so that a range of it is not always seen as what is between its ends (`range_bounds` tells where; added by ibis inc.).
+    pub fn has_right_to_left(&self) -> bool {
+        self.0.borrow().as_ref().is_some_and(|state| state.lines.iter().any(|line| !line.layout.unwrapped_layout.bidi.is_empty()))
+    }
+
+    /// Where the text of `range` is seen, as boxes of whole rows' height (added by ibis inc.).
+    pub fn range_bounds(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        let state = self.0.borrow();
+        let Some((state, bounds)) = state.as_ref().and_then(|state| Some((state, state.bounds?))) else { return Vec::new() };
+        let mut found = Vec::new();
+        let mut start = 0;
+        let mut origin = bounds.origin;
+        for line in &state.lines {
+            let within = range.start.max(start) - start..range.end.min(start + line.len()).saturating_sub(start);
+            found.extend(line.range_bounds(within, state.line_height).into_iter().map(|b| b + origin));
+            origin.y += line.size(state.line_height).height;
+            start += line.len() + 1;
+        }
+        found
+    }
+
     /// Retrieve the layout for the line containing the given byte index.
     pub fn line_layout_for_index(&self, index: usize) -> Option<Arc<WrappedLineLayout>> {
         let element_state = self.0.borrow();
@@ -960,9 +981,7 @@ impl TextLayout {
         for wrapped in self.0.borrow().as_ref().unwrap().lines.iter() {
             let mut seen = 0;
             for boundary in wrapped.layout.wrap_boundaries.iter() {
-                let index = wrapped.layout.unwrapped_layout.runs[boundary.run_ix].glyphs
-                    [boundary.glyph_ix]
-                    .index;
+                let index = wrapped.layout.unwrapped_layout.index_of_boundary(boundary);
 
                 accumulator.push_str(&wrapped.text[seen..index]);
                 accumulator.push('\n');

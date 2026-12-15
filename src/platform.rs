@@ -1426,6 +1426,7 @@ impl PlatformTextSystem for NoopTextSystem {
             runs,
             len: text.len(),
             ligatures: Vec::new(),
+            bidi: Vec::new(),
         }
     }
 

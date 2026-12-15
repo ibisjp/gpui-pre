@@ -6,12 +6,14 @@
 // Modified by ibis inc. for ibisOffice (2026-12-13, #404 Web SVG text fontdb): mirror `add_fonts` on `wasm32` into `svg_renderer::register_svg_fonts`.
 // Modified by ibis inc. for ibisOffice (2026-12-14, K0155 Web PDF raster glyphs): exposed `TextSystem::raster_bounds` and `TextSystem::rasterize_glyph` as `pub`.
 // Modified by ibis inc. for ibisOffice (2026-12-15, the panic in `font_metrics` after a copy of shapes): added `TextSystem::platform_text_system`.
+mod bidi_line;
 mod font_fallbacks;
 mod font_features;
 mod line;
 mod line_layout;
 mod line_wrapper;
 
+pub use bidi_line::BidiCluster;
 pub use font_fallbacks::*;
 pub use font_features::*;
 pub use line::*;

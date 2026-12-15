@@ -1,4 +1,4 @@
-use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
+use crate::{Bounds, FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px, size};
 use collections::FxHashMap;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use smallvec::SmallVec;
@@ -12,7 +12,7 @@ use std::{
     },
 };
 
-use super::LineWrapper;
+use super::{LineWrapper, bidi_line::find_bidi};
 
 /// A laid out and styled line of text
 #[derive(Default, Debug)]
@@ -31,6 +31,8 @@ pub struct LineLayout {
     pub len: usize,
     /// The clusters of several letters the font shows as one glyph (the ligature of `ffi`), found when the line was laid out (`find_ligatures`; added by ibis inc.): a caret can stand between their letters.
     pub ligatures: Vec<Ligature>,
+    /// The letters from the left, of a line with right to left text; found when the line was laid out (see `bidi_line.rs`; added by ibis inc.).
+    pub bidi: Vec<super::BidiCluster>,
 }
 
 /// A run of letters shown as one glyph (a ligature), added by ibis inc. (ibisOffice, text caret by click): Word puts the caret between its letters, the width shared equally.
@@ -49,22 +51,12 @@ fn joins_previous(c: char) -> bool {
     matches!(u32::from(c), 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0x3099..=0x309A | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x200D | 0xE0100..=0xE01EF)
 }
 
-/// The ligatures of a line (the glyphs that show more than one letter), from the glyphs' indexes and the text. Left to right text only: a line whose glyph indexes do not grow has none.
+/// The ligatures of a line (the glyphs that show more than one letter), from the glyphs' indexes and the text.
 pub(crate) fn find_ligatures(layout: &LineLayout, text: &str) -> Vec<Ligature> {
-    let mut indexes: Vec<usize> = Vec::new();
-    for run in &layout.runs {
-        for glyph in &run.glyphs {
-            if let Some(&last) = indexes.last() {
-                if glyph.index < last {
-                    return Vec::new();
-                }
-                if glyph.index == last {
-                    continue;
-                }
-            }
-            indexes.push(glyph.index);
-        }
-    }
+    let mut indexes: Vec<usize> = layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index)).collect();
+    // (The glyphs of right to left text stand against its order.)
+    indexes.sort_unstable();
+    indexes.dedup();
     let mut found = Vec::new();
     for (i, &start) in indexes.iter().enumerate() {
         let end = indexes.get(i + 1).copied().unwrap_or(layout.len).min(text.len());
@@ -114,6 +106,8 @@ impl LineLayout {
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
         if x >= self.width {
             None
+        } else if !self.bidi.is_empty() {
+            Some(self.bidi_index_for_x(x))
         } else {
             for run in self.runs.iter().rev() {
                 for glyph in run.glyphs.iter().rev() {
@@ -136,6 +130,9 @@ impl LineLayout {
     /// for everything right of the last glyph's left edge, so the left half of the last
     /// character put the caret after it).
     pub fn closest_index_for_x(&self, x: Pixels) -> usize {
+        if !self.bidi.is_empty() {
+            return self.bidi_closest_index_for_x(x);
+        }
         let mut best_index = 0;
         let mut best_distance = x.abs();
         let mut last_index = 0;
@@ -190,8 +187,12 @@ impl LineLayout {
         self.width
     }
 
-    /// The x position of the character at the given index
+    /// The x position of the character at the given index: the width of the text before it, in the order of the text. In a line with right to left text the caret is seen elsewhere
+    /// (`caret_x_for_index`; modified by ibis inc.).
     pub fn x_for_index(&self, index: usize) -> Pixels {
+        if !self.bidi.is_empty() {
+            return self.bidi_advance_to(index);
+        }
         // Between the letters of a ligature: the width of the glyph shared equally (modified by ibis inc.).
         if let Some((start_x, end_x, k, n)) = self.ligature_at(index) {
             return start_x + (end_x - start_x) * (k as f32 / n as f32);
@@ -208,6 +209,10 @@ impl LineLayout {
 
     /// The corresponding Font at the given index
     pub fn font_id_for_index(&self, index: usize) -> Option<FontId> {
+        if !self.bidi.is_empty() {
+            let glyphs = self.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.index, run.font_id)));
+            return glyphs.filter(|(at, _)| *at >= index).min_by_key(|(at, _)| *at).map(|(_, font_id)| font_id);
+        }
         for run in &self.runs {
             for glyph in &run.glyphs {
                 if glyph.index >= index {
@@ -226,6 +231,9 @@ impl LineLayout {
     ///   shifted left so the first glyph starts at x=0, and byte indices rebased to 0.
     /// - `font_size`, `ascent`, and `descent` are copied to both halves.
     pub fn split_at(&self, byte_index: usize) -> (LineLayout, LineLayout) {
+        if !self.bidi.is_empty() {
+            return (self.bidi_part_of(0..byte_index), self.bidi_part_of(byte_index..self.len));
+        }
         let x_offset = self.x_for_index(byte_index);
 
         // Partition glyph runs. A single run may contribute glyphs to both halves.
@@ -267,6 +275,7 @@ impl LineLayout {
             runs: left_runs,
             len: byte_index,
             ligatures: Vec::new(),
+            bidi: Vec::new(),
         };
 
         let right = LineLayout {
@@ -277,9 +286,23 @@ impl LineLayout {
             runs: right_runs,
             len: self.len - byte_index,
             ligatures: Vec::new(),
+            bidi: Vec::new(),
         };
 
         (left, right)
+    }
+
+    /// The line and where its rows begin, wrapped at `wrap_width`. The rows are found in the order of the text, and with right to left text the line returned has the letters of each row
+    /// together, as they are seen (added by ibis inc.).
+    fn wrapped(self: Arc<Self>, text: &str, wrap_width: Pixels, max_lines: Option<usize>) -> (Arc<Self>, SmallVec<[WrapBoundary; 1]>) {
+        if self.bidi.is_empty() {
+            let boundaries = self.compute_wrap_boundaries(text, wrap_width, max_lines);
+            return (self, boundaries);
+        }
+        let ordered = self.in_text_order();
+        let breaks: Vec<usize> = ordered.compute_wrap_boundaries(text, wrap_width, max_lines).iter().map(|boundary| ordered.index_of_boundary(boundary)).collect();
+        let (line, boundaries) = self.bidi_wrapped(&breaks);
+        (Arc::new(line), boundaries.into())
     }
 
     fn compute_wrap_boundaries(
@@ -479,7 +502,7 @@ impl WrappedLineLayout {
             };
             let run = &self.unwrapped_layout.runs[line_start_boundary.run_ix];
             let glyph = &run.glyphs[line_start_boundary.glyph_ix];
-            wrapped_line_start_index = glyph.index;
+            wrapped_line_start_index = self.unwrapped_layout.index_of_boundary(line_start_boundary);
             wrapped_line_start_x = glyph.position.x;
         } else {
             wrapped_line_start_index = 0;
@@ -493,7 +516,7 @@ impl WrappedLineLayout {
             let next_wrap_boundary = self.wrap_boundaries[next_wrap_boundary_ix];
             let run = &self.unwrapped_layout.runs[next_wrap_boundary.run_ix];
             let glyph = &run.glyphs[next_wrap_boundary.glyph_ix];
-            wrapped_line_end_index = glyph.index;
+            wrapped_line_end_index = self.unwrapped_layout.index_of_boundary(&next_wrap_boundary);
             wrapped_line_end_x = glyph.position.x;
         } else {
             wrapped_line_end_index = self.unwrapped_layout.len;
@@ -520,17 +543,30 @@ impl WrappedLineLayout {
         }
     }
 
+    /// Where the text of `range` is seen, as boxes of whole rows' height relative to the line: one in each row in text that goes from left to right, more where text of both directions is
+    /// in one (added by ibis inc.).
+    pub fn range_bounds(&self, range: Range<usize>, line_height: Pixels) -> Vec<Bounds<Pixels>> {
+        let layout = &self.unwrapped_layout;
+        let ends = self.wrap_boundaries.iter().map(|boundary| layout.index_of_boundary(boundary)).chain([self.len()]);
+        let mut found = Vec::new();
+        let mut start = 0;
+        for (row, end) in ends.enumerate() {
+            let left_of_row = layout.x_for_index(start);
+            for (left, right) in layout.visual_spans(range.start.max(start)..range.end.min(end)) {
+                found.push(Bounds::new(point(left - left_of_row, row as f32 * line_height), size(right - left, line_height)));
+            }
+            start = end;
+        }
+        found
+    }
+
     /// Returns the pixel position for the given byte index.
     pub fn position_for_index(&self, index: usize, line_height: Pixels) -> Option<Point<Pixels>> {
         let mut line_start_ix = 0;
         let mut line_end_indices = self
             .wrap_boundaries
             .iter()
-            .map(|wrap_boundary| {
-                let run = &self.unwrapped_layout.runs[wrap_boundary.run_ix];
-                let glyph = &run.glyphs[wrap_boundary.glyph_ix];
-                glyph.index
-            })
+            .map(|wrap_boundary| self.unwrapped_layout.index_of_boundary(wrap_boundary))
             .chain([self.len()])
             .enumerate();
         for (ix, line_end_ix) in line_end_indices {
@@ -542,7 +578,9 @@ impl WrappedLineLayout {
                 continue;
             } else {
                 let line_start_x = self.unwrapped_layout.x_for_index(line_start_ix);
-                let x = self.unwrapped_layout.x_for_index(index) - line_start_x;
+                // (At the end of a row that is wrapped: after its last letter, which is not where the next row begins in right to left text.)
+                let caret_x = if index == line_end_ix { self.unwrapped_layout.caret_x_after(index) } else { self.unwrapped_layout.caret_x_for_index(index) };
+                let x = caret_x - line_start_x;
                 return Some(point(x, line_y));
             }
         }
@@ -733,10 +771,10 @@ impl LineLayoutCache {
             drop(current_frame);
             let text = SharedString::from(text);
             let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
-            let wrap_boundaries = if let Some(wrap_width) = wrap_width {
-                unwrapped_layout.compute_wrap_boundaries(text.as_ref(), wrap_width, max_lines)
+            let (unwrapped_layout, wrap_boundaries) = if let Some(wrap_width) = wrap_width {
+                unwrapped_layout.wrapped(text.as_ref(), wrap_width, max_lines)
             } else {
-                SmallVec::new()
+                (unwrapped_layout, SmallVec::new())
             };
             let layout = Arc::new(WrappedLineLayout {
                 unwrapped_layout,
@@ -801,6 +839,7 @@ impl LineLayoutCache {
                 apply_force_width_to_layout(&mut layout, force_width);
             }
             layout.ligatures = find_ligatures(&layout, &text);
+            layout.bidi = find_bidi(&layout, &text);
 
             let key = Arc::new(CacheKey {
                 text,
@@ -953,6 +992,7 @@ impl LineLayoutCache {
             apply_force_width_to_layout(&mut layout, force_width);
         }
         layout.ligatures = find_ligatures(&layout, &text);
+        layout.bidi = find_bidi(&layout, &text);
 
         let key = Arc::new(HashedCacheKey {
             text_hash,
@@ -1193,6 +1233,7 @@ mod tests {
             }],
             len: 0,
             ligatures: Vec::new(),
+            bidi: Vec::new(),
         }
     }
 
