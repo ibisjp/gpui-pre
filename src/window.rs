@@ -6947,6 +6947,11 @@ impl Window {
     }
 
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
+        // A character typed with AltGr is no shortcut, for the bindings and the listeners alike (ibis inc., ibisOffice #455).
+        let typed = event
+            .downcast_ref::<KeyDownEvent>()
+            .and_then(KeyDownEvent::as_typed_character);
+        let event: &dyn Any = typed.as_ref().map_or(event, |typed| typed);
         if self.invalidator.is_dirty() {
             self.draw(cx).clear(cx);
         }

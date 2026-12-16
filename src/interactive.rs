@@ -34,6 +34,28 @@ pub struct KeyDownEvent {
     pub prefer_character_input: bool,
 }
 
+impl KeyDownEvent {
+    /// The press as a key that has the typed character on it, when the Ctrl and Alt held are the AltGr of a layout (Windows gives AltGr as Ctrl+Alt): AltGr+A
+    /// of a Polish keyboard is the key `ą` with no Ctrl and no Alt, as Linux and a keyboard with an `ą` give it. Every key binding and every listener of the
+    /// window gets the press in this form, so none takes it for a shortcut. `None` for any other press: one that types nothing with Ctrl+Alt stays a shortcut.
+    /// (Added by ibis inc., ibisOffice #455.)
+    pub fn as_typed_character(&self) -> Option<Self> {
+        let Keystroke { modifiers, key_char, .. } = &self.keystroke;
+        if !self.prefer_character_input || !modifiers.control || !modifiers.alt || modifiers.platform {
+            return None;
+        }
+        let character = key_char.as_ref()?;
+        Some(Self {
+            keystroke: Keystroke {
+                modifiers: Modifiers { control: false, alt: false, ..*modifiers },
+                key: character.to_lowercase(),
+                key_char: Some(character.clone()),
+            },
+            ..self.clone()
+        })
+    }
+}
+
 impl Sealed for KeyDownEvent {}
 impl InputEvent for KeyDownEvent {
     fn to_platform_input(self) -> PlatformInput {
